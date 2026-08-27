@@ -5,6 +5,7 @@
 #include "style/css_lexer.h"
 #include "style/css_parser.h"
 #include "style/color.h"
+#include "style/style_resolve.h"
 
 static int fails = 0;
 
@@ -166,11 +167,49 @@ static void test_attr_selectors(void) {
     atom_table_free(atoms);
 }
 
+/*
+ * Navigation teardown regression.
+ *
+ * clear_sheets freed each entry's media_active but left the pointer in the
+ * slot; add_sheet only assigns media_active when the sheet actually has an
+ * @media block, so a slot that previously held one and is reused by a sheet
+ * without one keeps the dangling pointer — and the next teardown frees it
+ * twice.
+ *
+ * Order is the whole bug: it needs a sheet WITH @media replaced by one
+ * WITHOUT. That is exactly navigating from a page whose CSS uses media
+ * queries to one whose CSS does not, which is why it only showed up on the
+ * second back-navigation and not on a reload.
+ */
+static void test_sheet_reuse(void) {
+    atom_table* atoms = atom_table_new();
+    style_engine engine;
+    style_engine_init(&engine, atoms);
+
+    const char* with_media = "@media (max-width: 400px){ .a{color:red} }";
+    const char* no_media   = ".b{color:blue}";
+
+    for (int cycle = 0; cycle < 4; cycle++) {
+        /* Alternate so each slot swings between having and not having
+         * @media, which is what leaves the stale pointer behind. */
+        const char* css = (cycle % 2 == 0) ? with_media : no_media;
+        style_engine_add_sheet(&engine, css_stylesheet_parse(css, strlen(css), atoms));
+        CHECK(engine.sheet_count == 1, "cycle %d: expected 1 sheet, got %u",
+              cycle, engine.sheet_count);
+        style_engine_clear_sheets(&engine);
+        CHECK(engine.sheet_count == 0, "cycle %d: sheets not cleared", cycle);
+    }
+
+    style_engine_free(&engine);
+    atom_table_free(atoms);
+}
+
 int main(void) {
     printf("lexer:\n");      test_lexer_dot();
     printf("stylesheet:\n"); test_stylesheet();
     printf("values:\n");     test_values();
     printf("attr selectors:\n"); test_attr_selectors();
+    printf("sheet reuse:\n");    test_sheet_reuse();
     printf(fails ? "\n%d FAILURES\n" : "\nall passed\n", fails);
     return fails ? 1 : 0;
 }

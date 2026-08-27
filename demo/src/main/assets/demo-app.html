@@ -81,11 +81,12 @@
   var toastBtn = el('div', 'btn ghost', 'toast()');
   askBtn.addEventListener('click', function () {
     Native.device.info().then(function (info) {
-      out.textContent = info.manufacturer + ' ' + info.model + ' · SDK ' + info.sdk;
+      out.textContent = info.manufacturer + ' ' + info.model + ' · SDK ' + info.sdk +
+                        ' · ' + info.locale + (info.darkMode ? ' · dark' : '');
     }).catch(function (e) { out.textContent = 'error: ' + e.message; });
   });
   toastBtn.addEventListener('click', function () {
-    Native.device.toast('Hello from JavaScript');
+    Native.toast.show('Hello from JavaScript');
   });
   natRow.appendChild(askBtn);
   natRow.appendChild(toastBtn);

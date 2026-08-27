@@ -40,6 +40,8 @@ static void build_empty_document(jsrv_view* v) {
     }
 }
 
+static void history_free(jsrv_view*);
+
 static char* dup_str(jsrv_str s, const char* fallback) {
     if (!s.ptr || !s.len) return fallback ? strdup(fallback) : NULL;
     char* out = (char*)malloc(s.len + 1);
@@ -93,6 +95,7 @@ jsrv_view* jsrv_view_create(jsrv_runtime* rt, const jsrv_view_config* cfg) {
     v->cfg.initial_route.ptr = NULL;   /* the caller's string is borrowed */
     v->cfg.initial_route.len = 0;
 
+    v->history_index = -1;
     v->active       = 1;
     v->needs_style  = 1;
     v->needs_layout = 1;
@@ -131,6 +134,7 @@ void jsrv_view_destroy(jsrv_view* v) {
     free(v->route);
     free(v->body_html);
     free(v->inline_js);
+    history_free(v);
     free(v);
 }
 
@@ -146,7 +150,7 @@ void jsrv_view_mark_dirty(jsrv_view* v, int style, int layout, int paint) {
 /* Loading                                                             */
 /* ------------------------------------------------------------------ */
 
-jsrv_status jsrv_view_prepare_navigation(jsrv_view* v) {
+static jsrv_status prepare_navigation(jsrv_view* v) {
     if (!v) return JSRV_ERR_INVALID_ARG;
 
     /* JS goes first: it holds handles into the tree, and letting it run one
@@ -180,15 +184,113 @@ jsrv_status jsrv_view_prepare_navigation(jsrv_view* v) {
     v->loaded         = 0;
 
     if (v->rt->host.ime_hide) v->rt->host.ime_hide(v->rt->host.user);
+
+    /* The layer lived in the context that was just discarded, so the new
+     * one needs it before any document script can run. */
+    jsrv_runtime_eval_runtime_layer(v->rt);
+
     jsrv_view_mark_dirty(v, 1, 1, 1);
     return JSRV_OK;
 }
+
+/* ------------------------------------------------------------------ */
+/* Document history                                                    */
+/* ------------------------------------------------------------------ */
+
+static void history_truncate_forward(jsrv_view* v) {
+    /* A fresh navigation discards anything ahead, same as a browser. */
+    while ((int32_t)v->history_count > v->history_index + 1) {
+        free(v->history[v->history_count - 1]);
+        v->history_count--;
+    }
+}
+
+static int history_push(jsrv_view* v, const char* url) {
+    history_truncate_forward(v);
+    if (v->history_count == v->history_cap) {
+        uint32_t nc = v->history_cap ? v->history_cap * 2 : 8;
+        char** nh = (char**)realloc(v->history, nc * sizeof(char*));
+        if (!nh) return 0;
+        v->history = nh;
+        v->history_cap = nc;
+    }
+    char* copy = strdup(url);
+    if (!copy) return 0;
+    v->history[v->history_count++] = copy;
+    v->history_index = (int32_t)v->history_count - 1;
+    return 1;
+}
+
+static void history_free(jsrv_view* v) {
+    for (uint32_t i = 0; i < v->history_count; i++) free(v->history[i]);
+    free(v->history);
+    v->history = NULL;
+    v->history_count = v->history_cap = 0;
+    v->history_index = -1;
+}
+
+int jsrv_view_can_go_back(jsrv_view* v)    { return v && v->history_index > 0; }
+int jsrv_view_can_go_forward(jsrv_view* v) {
+    return v && v->history_index >= 0 &&
+           v->history_index + 1 < (int32_t)v->history_count;
+}
+int jsrv_view_history_length(jsrv_view* v) { return v ? (int)v->history_count : 0; }
+
+const char* jsrv_view_current_url(jsrv_view* v) {
+    if (!v || v->history_index < 0 || (uint32_t)v->history_index >= v->history_count)
+        return NULL;
+    return v->history[v->history_index];
+}
+
+/* Navigate without touching the history stack; the callers own that. */
+static jsrv_status navigate(jsrv_view* v, const char* url) {
+    jsrv_status st = prepare_navigation(v);
+    if (st != JSRV_OK) return st;
+    return loader_start_url(v, url);
+}
+
+int jsrv_view_go_back(jsrv_view* v) {
+    if (!jsrv_view_can_go_back(v)) return 0;
+    v->history_index--;
+    return navigate(v, v->history[v->history_index]) == JSRV_OK;
+}
+
+int jsrv_view_go_forward(jsrv_view* v) {
+    if (!jsrv_view_can_go_forward(v)) return 0;
+    v->history_index++;
+    return navigate(v, v->history[v->history_index]) == JSRV_OK;
+}
+
+int jsrv_view_reload(jsrv_view* v) {
+    const char* url = jsrv_view_current_url(v);
+    if (!url) return 0;
+    /* Copy first: navigate() tears the document down, and on the html path
+     * the stack entry could otherwise be freed underneath us. */
+    char* copy = strdup(url);
+    if (!copy) return 0;
+    int ok = navigate(v, copy) == JSRV_OK;
+    free(copy);
+    return ok;
+}
+
+int jsrv_view_go_back_or_route(jsrv_view* v) {
+    if (!v) return 0;
+    if (jsrv_view_dispatch_back(v)) return 1;
+    return jsrv_view_go_back(v);
+}
+
+/* ------------------------------------------------------------------ */
 
 jsrv_status jsrv_view_load_url(jsrv_view* v, jsrv_str url) {
     if (!v || !url.ptr || !url.len) return JSRV_ERR_INVALID_ARG;
     char* u = dup_str(url, NULL);
     if (!u) return JSRV_ERR_OOM;
-    jsrv_status st = loader_start_url(v, u);
+
+    jsrv_status st = prepare_navigation(v);
+    if (st == JSRV_OK) {
+        history_push(v, u);
+        st = loader_start_url(v, u);
+    }
     free(u);
     return st;
 }
@@ -196,7 +298,14 @@ jsrv_status jsrv_view_load_url(jsrv_view* v, jsrv_str url) {
 jsrv_status jsrv_view_load_html(jsrv_view* v, jsrv_str html, jsrv_str base) {
     if (!v || !html.ptr) return JSRV_ERR_INVALID_ARG;
     char* b = dup_str(base, "about:blank");
-    jsrv_status st = loader_start_html(v, html.ptr, html.len, b);
+
+    jsrv_status st = prepare_navigation(v);
+    if (st == JSRV_OK) {
+        /* An in-memory document has no URL to return to, so it takes a
+         * history slot but reload() on it re-fetches the base URL. */
+        if (b) history_push(v, b);
+        st = loader_start_html(v, html.ptr, html.len, b);
+    }
     free(b);
     return st;
 }

@@ -363,6 +363,21 @@ JSRV_API void jsrv_runtime_settle_call(jsrv_runtime*, uint64_t call_id,
 /** Emit an event into JS from the host side (native -> JS push). */
 JSRV_API void jsrv_runtime_emit(jsrv_runtime*, jsrv_str name, jsrv_str payload_json);
 
+/**
+ * Install the JS runtime layer (the mini-DOM, window, history shim).
+ *
+ * Kept as a source blob rather than compiled in so the layer can be
+ * iterated without rebuilding the native library. The runtime holds a copy
+ * and re-evaluates it after every navigation, because navigation discards
+ * the JS context the layer was installed into — which is precisely what
+ * lets navigation and history live down here instead of in each host.
+ */
+JSRV_API jsrv_status jsrv_runtime_set_runtime_layer(jsrv_runtime*, jsrv_str source,
+                                                    jsrv_str name);
+
+/** Reported as navigator.userAgent. The host also sends it on the wire. */
+JSRV_API void jsrv_runtime_set_user_agent(jsrv_runtime*, jsrv_str ua);
+
 /** Run pending microtasks/timers. Returns ms until next timer, or -1. */
 JSRV_API int64_t jsrv_runtime_pump(jsrv_runtime*);
 
@@ -390,21 +405,39 @@ JSRV_API jsrv_status jsrv_view_load_url(jsrv_view*, jsrv_str url);
 /** Load from an in-memory HTML document with `base_url` for relative refs. */
 JSRV_API jsrv_status jsrv_view_load_html(jsrv_view*, jsrv_str html, jsrv_str base_url);
 
-/**
- * Tear down the current document before loading another.
- *
- * Discards the node tree, the author stylesheets, the fetched module graph
- * and the entire JS context. Navigation in a browser does not merge the new
- * page into the old one, and skipping this shows up immediately as a reload
- * that stacks a second copy of the UI on top of the first.
- *
- * The host must re-evaluate the runtime layer afterwards, because the JS
- * context it was installed into no longer exists.
- */
-JSRV_API jsrv_status jsrv_view_prepare_navigation(jsrv_view*);
-
 /** Change the active route without reloading (the `open=` setter). */
 JSRV_API jsrv_status jsrv_view_open(jsrv_view*, jsrv_str route);
+
+/* ------------------------------------------------------------------ */
+/* Document history                                                    */
+/* ------------------------------------------------------------------ */
+/*
+ * Document-level history: one entry per loaded document. The page's own
+ * router keeps a separate stack inside a document, and gets first refusal
+ * on a back press — see jsrv_view_go_back_or_route.
+ *
+ * This lives below the ABI on purpose. It is SDK behaviour, not host
+ * behaviour, and every embedder would otherwise reimplement it slightly
+ * differently against a load_url that records nothing.
+ */
+
+JSRV_API int  jsrv_view_can_go_back(jsrv_view*);
+JSRV_API int  jsrv_view_can_go_forward(jsrv_view*);
+JSRV_API int  jsrv_view_history_length(jsrv_view*);
+/** Borrowed, valid until the next navigation. NULL before the first load. */
+JSRV_API const char* jsrv_view_current_url(jsrv_view*);
+
+/** Each returns 1 if it navigated. */
+JSRV_API int jsrv_view_go_back(jsrv_view*);
+JSRV_API int jsrv_view_go_forward(jsrv_view*);
+JSRV_API int jsrv_view_reload(jsrv_view*);
+
+/**
+ * Back-press handling in the order a browser uses: the page's own router
+ * first, then document history. Returns 0 when neither consumed it and the
+ * host should handle the press itself.
+ */
+JSRV_API int jsrv_view_go_back_or_route(jsrv_view*);
 
 JSRV_API void jsrv_view_resize(jsrv_view*, float width_px, float height_px);
 JSRV_API void jsrv_view_set_dark_mode(jsrv_view*, int dark);

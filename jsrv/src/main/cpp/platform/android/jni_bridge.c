@@ -110,13 +110,6 @@ JNIEXPORT jstring JNICALL JNI_FN(nVersion)(JNIEnv* env, jclass cls) {
 /* Loading and routing                                                 */
 /* ------------------------------------------------------------------ */
 
-JNIEXPORT jint JNICALL JNI_FN(nPrepareNavigation)(JNIEnv* env, jobject thiz,
-                                                  jlong handle) {
-    jsrv_peer* p = peer_of(handle);
-    if (!p) return JSRV_ERR_BAD_STATE;
-    return (jint)jsrv_view_prepare_navigation(p->view);
-}
-
 JNIEXPORT jint JNICALL JNI_FN(nLoadUrl)(JNIEnv* env, jobject thiz, jlong handle,
                                         jstring url) {
     jsrv_peer* p = peer_of(handle);
@@ -151,6 +144,52 @@ JNIEXPORT jint JNICALL JNI_FN(nOpen)(JNIEnv* env, jobject thiz, jlong handle,
     jsrv_status st = jsrv_view_open(p->view, s);
     release_str(&r);
     return (jint)st;
+}
+
+/* ------------------------------------------------------------------ */
+/* Document history                                                    */
+/* ------------------------------------------------------------------ */
+
+JNIEXPORT jboolean JNICALL JNI_FN(nCanGoBack)(JNIEnv* env, jobject thiz, jlong h) {
+    jsrv_peer* p = peer_of(h);
+    return p && jsrv_view_can_go_back(p->view) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL JNI_FN(nCanGoForward)(JNIEnv* env, jobject thiz, jlong h) {
+    jsrv_peer* p = peer_of(h);
+    return p && jsrv_view_can_go_forward(p->view) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL JNI_FN(nHistoryLength)(JNIEnv* env, jobject thiz, jlong h) {
+    jsrv_peer* p = peer_of(h);
+    return p ? (jint)jsrv_view_history_length(p->view) : 0;
+}
+
+JNIEXPORT jstring JNICALL JNI_FN(nCurrentUrl)(JNIEnv* env, jobject thiz, jlong h) {
+    jsrv_peer* p = peer_of(h);
+    if (!p) return NULL;
+    const char* url = jsrv_view_current_url(p->view);
+    return url ? (*env)->NewStringUTF(env, url) : NULL;
+}
+
+JNIEXPORT jboolean JNICALL JNI_FN(nGoBack)(JNIEnv* env, jobject thiz, jlong h) {
+    jsrv_peer* p = peer_of(h);
+    return p && jsrv_view_go_back(p->view) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL JNI_FN(nGoForward)(JNIEnv* env, jobject thiz, jlong h) {
+    jsrv_peer* p = peer_of(h);
+    return p && jsrv_view_go_forward(p->view) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL JNI_FN(nReload)(JNIEnv* env, jobject thiz, jlong h) {
+    jsrv_peer* p = peer_of(h);
+    return p && jsrv_view_reload(p->view) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL JNI_FN(nGoBackOrRoute)(JNIEnv* env, jobject thiz, jlong h) {
+    jsrv_peer* p = peer_of(h);
+    return p && jsrv_view_go_back_or_route(p->view) ? JNI_TRUE : JNI_FALSE;
 }
 
 /* ------------------------------------------------------------------ */
@@ -388,10 +427,23 @@ JNIEXPORT void JNICALL JNI_FN(nEmit)(JNIEnv* env, jobject thiz, jlong handle,
 /* Runtime layer bootstrap and state                                   */
 /* ------------------------------------------------------------------ */
 
-/** Evaluate the bundled JS runtime layer (mini-DOM, window, history). */
-JNIEXPORT jstring JNICALL JNI_FN(nEvalRuntime)(JNIEnv* env, jobject thiz,
-                                               jlong handle, jstring source,
-                                               jstring name) {
+JNIEXPORT void JNICALL JNI_FN(nSetUserAgent)(JNIEnv* env, jobject thiz,
+                                             jlong handle, jstring ua) {
+    jsrv_peer* p = peer_of(handle);
+    if (!p) return;
+    jstr u = take_str(env, ua);
+    jsrv_str s = {u.ptr, u.len};
+    jsrv_runtime_set_user_agent(p->runtime, s);
+    release_str(&u);
+}
+
+/**
+ * Hand the JS runtime layer to the runtime, which keeps a copy and
+ * re-evaluates it after every navigation. Called once at construction.
+ */
+JNIEXPORT jstring JNICALL JNI_FN(nSetRuntimeLayer)(JNIEnv* env, jobject thiz,
+                                                   jlong handle, jstring source,
+                                                   jstring name) {
     jsrv_peer* p = peer_of(handle);
     if (!p) return (*env)->NewStringUTF(env, "no runtime");
 
@@ -400,18 +452,12 @@ JNIEXPORT jstring JNICALL JNI_FN(nEvalRuntime)(JNIEnv* env, jobject thiz,
     jsrv_str ss = {s.ptr, s.len};
     jsrv_str ns = {n.ptr, n.len};
 
-    char* err = NULL;
-    jsrv_status st = p->runtime->engine->eval(p->runtime->ectx, ss, ns, 0, &err);
+    jsrv_status st = jsrv_runtime_set_runtime_layer(p->runtime, ss, ns);
     release_str(&s);
     release_str(&n);
 
-    jstring out = NULL;
-    if (st != JSRV_OK) {
-        out = (*env)->NewStringUTF(env, err ? err : "eval failed");
-        if (err) p->runtime->engine->free_str(p->runtime->ectx, err);
-    }
-    p->runtime->engine->pump(p->runtime->ectx);
-    return out;
+    return st == JSRV_OK ? NULL
+                         : (*env)->NewStringUTF(env, "runtime layer failed; see logcat");
 }
 
 JNIEXPORT jbyteArray JNICALL JNI_FN(nSaveState)(JNIEnv* env, jobject thiz,

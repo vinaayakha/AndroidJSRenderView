@@ -90,9 +90,26 @@ open class JsRenderView @JvmOverloads constructor(
     private var imeInputType: Int? = null
     private var storagePrefs: android.content.SharedPreferences? = null
 
-    /** Document history. JS-side routing has its own stack inside a document. */
-    private val historyStack = ArrayList<String>()
-    private var historyIndex = -1
+
+    /**
+     * Sent with every request and reported as `navigator.userAgent`.
+     *
+     * Claims to be Chrome on Android because that is what content
+     * negotiation is keyed on; the jsrv token is appended so servers that
+     * care can still tell.
+     */
+    var userAgent: String = defaultUserAgent()
+        set(value) {
+            field = value
+            if (handle != 0L) nSetUserAgent(handle, value)
+        }
+
+    private fun defaultUserAgent(): String {
+        val release = Build.VERSION.RELEASE ?: "13"
+        val model = Build.MODEL ?: "Android"
+        return "Mozilla/5.0 (Linux; Android $release; $model) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36 jsrv/$VERSION"
+    }
 
     /** Route handed to the SPA on load, and settable at any time. */
     var open: String = "/"
@@ -131,25 +148,27 @@ open class JsRenderView @JvmOverloads constructor(
             Log.e(TAG, "failed to create native runtime")
         } else {
             installRuntimeLayer()
+            nSetUserAgent(handle, userAgent)
+            // Device info, toasts, clipboard and share are not app-specific;
+            // making every host re-author them is boilerplate that also
+            // multiplies the chances of a threading or permission mistake.
+            registerStandardModules()
             pendingSrc = srcAttr
         }
     }
 
     // ---------------------------------------------------------------- API
 
-    /** Load an SPA entry point. Fetch, parse and evaluation are asynchronous. */
-    @JvmOverloads
-    fun load(url: String, addToHistory: Boolean = true) {
+    /**
+     * Load an SPA entry point. Fetch, parse and evaluation are asynchronous.
+     *
+     * Replaces the current document rather than merging into it, and pushes
+     * a history entry. Both happen natively: history is SDK behaviour, and
+     * leaving it up here would mean every embedder reimplementing it against
+     * a load_url that records nothing.
+     */
+    fun load(url: String) {
         if (handle == 0L) return
-        if (addToHistory) pushHistory(url)
-        navigateTo(url)
-    }
-
-    private fun navigateTo(url: String) {
-        pendingSrc = null
-        // A document is replaced, never merged: without this the previous
-        // page's nodes stay in the tree and a reload stacks a second copy
-        // of the UI on top of the first.
         beginNavigation(originOf(url))
         val status = nLoadUrl(handle, url)
         if (status != 0) onScriptError("load failed with status $status", null)
@@ -157,71 +176,22 @@ open class JsRenderView @JvmOverloads constructor(
 
     /** Load from an in-memory document; `baseUrl` resolves relative references. */
     @JvmOverloads
-    fun loadHtml(html: String, baseUrl: String = "about:blank",
-                 addToHistory: Boolean = true) {
-        pendingSrc = null
+    fun loadHtml(html: String, baseUrl: String = "about:blank") {
         if (handle == 0L) return
-        if (addToHistory) pushHistory(baseUrl)
         beginNavigation(originOf(baseUrl))
         nLoadHtml(handle, html, baseUrl)
     }
 
+    /** Host-side bookkeeping that the native teardown cannot do for us. */
     private fun beginNavigation(origin: String?) {
+        pendingSrc = null
         inFlight.values.forEach { it.cancel() }
         inFlight.clear()
         images.clear()
         imeInputType = null
         loadedOrigin = origin
         storagePrefs = null
-
-        nPrepareNavigation(handle)
-        // The runtime layer lived in the JS context that was just discarded.
-        installRuntimeLayer()
     }
-
-    // --------------------------------------------------- Document history
-
-    /** URLs this view has loaded, oldest first. */
-    val history: List<String> get() = historyStack.toList()
-
-    val canGoBack: Boolean get() = historyIndex > 0
-    val canGoForward: Boolean get() = historyIndex in 0 until historyStack.size - 1
-
-    /** Current document URL, or null before the first load. */
-    val currentUrl: String? get() = historyStack.getOrNull(historyIndex)
-
-    private fun pushHistory(url: String) {
-        // A new navigation truncates anything ahead, same as a browser.
-        while (historyStack.size > historyIndex + 1) historyStack.removeAt(historyStack.size - 1)
-        historyStack.add(url)
-        historyIndex = historyStack.size - 1
-    }
-
-    /** Returns false if there was nothing to go back to. */
-    fun goBack(): Boolean {
-        if (!canGoBack) return false
-        historyIndex--
-        navigateTo(historyStack[historyIndex])
-        return true
-    }
-
-    fun goForward(): Boolean {
-        if (!canGoForward) return false
-        historyIndex++
-        navigateTo(historyStack[historyIndex])
-        return true
-    }
-
-    /** Re-fetch the current document from scratch. */
-    fun reload() {
-        currentUrl?.let { navigateTo(it) }
-    }
-
-    /**
-     * Back-press handling in the order a browser would: the page's own
-     * router first, then this view's document history.
-     */
-    fun goBackOrRoute(): Boolean = dispatchBackPressed() || goBack()
 
     /** scheme://host[:port] of the document currently loaded, if any. */
     val documentOrigin: String? get() = loadedOrigin
@@ -233,6 +203,48 @@ open class JsRenderView @JvmOverloads constructor(
         val slash = rest.indexOf('/')
         val authority = if (slash < 0) rest else rest.substring(0, slash)
         return url.substring(0, schemeEnd) + "://" + authority
+    }
+
+    // --------------------------------------------------- Document history
+
+    val canGoBack: Boolean get() = handle != 0L && nCanGoBack(handle)
+    val canGoForward: Boolean get() = handle != 0L && nCanGoForward(handle)
+    val historyLength: Int get() = if (handle == 0L) 0 else nHistoryLength(handle)
+
+    /** Current document URL, or null before the first load. */
+    val currentUrl: String? get() = if (handle == 0L) null else nCurrentUrl(handle)
+
+    /** Each returns false if there was nowhere to go. */
+    fun goBack(): Boolean = navigateVia { nGoBack(it) }
+    fun goForward(): Boolean = navigateVia { nGoForward(it) }
+    fun reload(): Boolean = navigateVia { nReload(it) }
+
+    /**
+     * Back-press handling in the order a browser uses: the page's own router
+     * first, then document history. False means the host should handle it.
+     */
+    fun goBackOrRoute(): Boolean = navigateVia { nGoBackOrRoute(it) }
+
+    private inline fun navigateVia(action: (Long) -> Boolean): Boolean {
+        if (handle == 0L) return false
+        beginNavigation(loadedOrigin)
+        val moved = action(handle)
+        if (moved) loadedOrigin = currentUrl?.let { originOf(it) }
+        return moved
+    }
+
+    // ---------------------------------------------------- Native modules
+
+    /**
+     * Register the SDK's standard modules (device, toast, clipboard, share).
+     *
+     * Called automatically at construction. Pass a [ModulePolicy] to scope
+     * them, or call [unregisterModule] to drop any you do not want exposed
+     * to the document you are about to load.
+     */
+    @JvmOverloads
+    fun registerStandardModules(policy: ModulePolicy = ModulePolicy()) {
+        StandardModules.defaults(context).forEach { registerModule(it, policy) }
     }
 
     /**
@@ -958,19 +970,32 @@ open class JsRenderView @JvmOverloads constructor(
     // ------------------------------------------------------------ Setup
 
     private fun installRuntimeLayer() {
+        // Handed over once. Native keeps a copy and re-evaluates it after
+        // each navigation, since navigation discards the JS context.
         val source = context.assets.open(RUNTIME_ASSET).bufferedReader().use { it.readText() }
-        val error = nEvalRuntime(handle, source, RUNTIME_ASSET)
+        val error = nSetRuntimeLayer(handle, source, RUNTIME_ASSET)
         if (error != null) onScriptError("runtime layer failed to load: $error", null)
     }
 
-    private fun createHttpClient(): OkHttpClient = OkHttpClient.Builder().build()
+    private fun createHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor { chain ->
+            // Servers content-negotiate on this. Without a mobile UA, sites
+            // serve their desktop or no-JS fallback — which is usually older,
+            // table-and-float markup that is harder to render than the
+            // modern flexbox page they would have sent a phone.
+            val request = chain.request()
+            chain.proceed(
+                if (request.header("User-Agent") != null) request
+                else request.newBuilder().header("User-Agent", userAgent).build()
+            )
+        }
+        .build()
 
     // ----------------------------------------------------------- Native
 
     private external fun nCreate(density: Float, fontScale: Float, dark: Boolean,
                                  rtl: Boolean, route: String): Long
     private external fun nDestroy(handle: Long)
-    private external fun nPrepareNavigation(handle: Long): Int
     private external fun nLoadUrl(handle: Long, url: String): Int
     private external fun nLoadHtml(handle: Long, html: String, base: String): Int
     private external fun nOpen(handle: Long, route: String): Int
@@ -993,7 +1018,16 @@ open class JsRenderView @JvmOverloads constructor(
     private external fun nDeliverImage(handle: Long, imageId: Int, width: Float,
                                        height: Float, ok: Boolean)
     private external fun nEmit(handle: Long, name: String, payload: String)
-    private external fun nEvalRuntime(handle: Long, source: String, name: String): String?
+    private external fun nSetUserAgent(handle: Long, ua: String)
+    private external fun nSetRuntimeLayer(handle: Long, source: String, name: String): String?
+    private external fun nCanGoBack(handle: Long): Boolean
+    private external fun nCanGoForward(handle: Long): Boolean
+    private external fun nHistoryLength(handle: Long): Int
+    private external fun nCurrentUrl(handle: Long): String?
+    private external fun nGoBack(handle: Long): Boolean
+    private external fun nGoForward(handle: Long): Boolean
+    private external fun nReload(handle: Long): Boolean
+    private external fun nGoBackOrRoute(handle: Long): Boolean
     private external fun nImeCommit(handle: Long, text: String)
     private external fun nImeCompose(handle: Long, text: String)
     private external fun nImeDelete(handle: Long, before: Int, after: Int)
@@ -1004,6 +1038,7 @@ open class JsRenderView @JvmOverloads constructor(
 
     companion object {
         private const val TAG = "JsRenderView"
+        private const val VERSION = "0.1"
         private const val RUNTIME_ASSET = "jsrv-runtime.js"
         private const val KEY_SUPER = "jsrv:super"
         private const val KEY_JS = "jsrv:state"

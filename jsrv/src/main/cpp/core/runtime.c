@@ -100,6 +100,9 @@ void jsrv_runtime_destroy(jsrv_runtime* rt) {
     free(rt->loads);
     module_registry_free(&rt->modules);
     atom_table_free(rt->atoms);
+    free(rt->runtime_src);
+    free(rt->runtime_name);
+    free(rt->user_agent);
     free(rt);
 }
 
@@ -111,6 +114,56 @@ void jsrv_runtime_destroy(jsrv_runtime* rt) {
  * path we can drive from outside, and anything left behind would keep
  * mutating a tree the next document now owns.
  */
+jsrv_status jsrv_runtime_set_runtime_layer(jsrv_runtime* rt, jsrv_str source,
+                                           jsrv_str name) {
+    if (!rt || !source.ptr || !source.len) return JSRV_ERR_INVALID_ARG;
+
+    char* src = (char*)malloc(source.len + 1);
+    if (!src) return JSRV_ERR_OOM;
+    memcpy(src, source.ptr, source.len);
+    src[source.len] = '\0';
+
+    char* nm = (char*)malloc(name.len + 1);
+    if (!nm) { free(src); return JSRV_ERR_OOM; }
+    if (name.len) memcpy(nm, name.ptr, name.len);
+    nm[name.len] = '\0';
+
+    free(rt->runtime_src);
+    free(rt->runtime_name);
+    rt->runtime_src     = src;
+    rt->runtime_src_len = source.len;
+    rt->runtime_name    = nm;
+
+    return jsrv_runtime_eval_runtime_layer(rt);
+}
+
+void jsrv_runtime_set_user_agent(jsrv_runtime* rt, jsrv_str ua) {
+    if (!rt || !ua.ptr) return;
+    char* copy = (char*)malloc(ua.len + 1);
+    if (!copy) return;
+    memcpy(copy, ua.ptr, ua.len);
+    copy[ua.len] = '\0';
+    free(rt->user_agent);
+    rt->user_agent = copy;
+}
+
+jsrv_status jsrv_runtime_eval_runtime_layer(jsrv_runtime* rt) {
+    if (!rt->runtime_src) return JSRV_ERR_BAD_STATE;
+
+    char* err = NULL;
+    jsrv_str src = {rt->runtime_src, rt->runtime_src_len};
+    jsrv_str nm  = {rt->runtime_name, strlen(rt->runtime_name)};
+    jsrv_status st = rt->engine->eval(rt->ectx, src, nm, 0, &err);
+    if (st != JSRV_OK) {
+        rt->host.log(rt->host.user, JSRV_LOG_ERROR, "jsrv",
+                     err ? err : "runtime layer failed to evaluate");
+        if (err) rt->engine->free_str(rt->ectx, err);
+        return st;
+    }
+    rt->engine->pump(rt->ectx);
+    return JSRV_OK;
+}
+
 jsrv_status jsrv_runtime_reset_js(jsrv_runtime* rt) {
     if (!rt || rt->destroying) return JSRV_ERR_BAD_STATE;
 

@@ -222,7 +222,10 @@ Object.defineProperties(window, {
 });
 
 window.navigator = {
-    userAgent: 'jsrv/0.1 (Android)',
+    /* The same string the host sends on the wire, so feature detection and
+     * server-side negotiation cannot disagree about what this client is. */
+    userAgent: viewport.userAgent || 'jsrv/0.1 (Android)',
+    vendor: 'Google Inc.',
     platform: 'Android',
     language: 'en-US',
     languages: ['en-US'],

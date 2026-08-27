@@ -45,6 +45,12 @@ struct jsrv_runtime {
     uint64_t            next_req_id;
     uint32_t            next_image_id;
 
+    /* The JS runtime layer, re-evaluated after each navigation. */
+    char*               runtime_src;
+    size_t              runtime_src_len;
+    char*               runtime_name;
+    char*               user_agent;
+
     /* In-flight loader fetches. Separate from JS fetch() so a bundle
      * cannot observe or interfere with its own delivery. */
     struct load_req*    loads;
@@ -80,6 +86,11 @@ struct jsrv_view {
 
     char*            base_url;
     char*            route;
+
+    /* Document history: one entry per loaded document. */
+    char**           history;
+    uint32_t         history_count, history_cap;
+    int32_t          history_index;   /* -1 before the first load */
     /* Markup from the shell's <body>. An SPA's mount point lives here, so
      * without it document.getElementById('root') returns null and nothing
      * ever mounts. */
@@ -141,6 +152,8 @@ void loader_reset(jsrv_runtime*);
 
 /** Drop the JS context and build a fresh one. See jsrv_view_prepare_navigation. */
 jsrv_status jsrv_runtime_reset_js(jsrv_runtime*);
+/** Re-evaluate the stored runtime layer into the current JS context. */
+jsrv_status jsrv_runtime_eval_runtime_layer(jsrv_runtime*);
 
 /* Hit testing lives in hittest.c; both input and the JS
  * `document.elementFromPoint` path use it. */

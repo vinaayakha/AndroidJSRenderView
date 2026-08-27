@@ -531,6 +531,9 @@ static JSValue js_viewport(JSContext* ctx, JSValueConst this_val,
                       JS_NewString(ctx, view->route ? view->route : "/"));
     JS_SetPropertyStr(ctx, obj, "baseUrl",
                       JS_NewString(ctx, view->base_url ? view->base_url : ""));
+    JS_SetPropertyStr(ctx, obj, "userAgent",
+                      JS_NewString(ctx, e->runtime && e->runtime->user_agent
+                                            ? e->runtime->user_agent : ""));
     return obj;
 }
 

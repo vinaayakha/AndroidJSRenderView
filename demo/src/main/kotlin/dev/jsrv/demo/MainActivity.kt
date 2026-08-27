@@ -13,10 +13,6 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.Chip
 import dev.jsrv.JsRenderView
 import dev.jsrv.ModulePolicy
-import dev.jsrv.NativeModule
-import dev.jsrv.Responder
-import org.json.JSONArray
-import org.json.JSONObject
 
 /**
  * The middle third of this screen is a JavaScript document; the thirds
@@ -48,18 +44,18 @@ class MainActivity : AppCompatActivity() {
         jsView = findViewById(R.id.jsView)
         val status = findViewById<TextView>(R.id.status)
 
-        jsView.registerModule(
-            DeviceModule(),
-            // Scoped: only a document served from our own origin may call
-            // this. A page google.com serves cannot.
-            ModulePolicy(allowedOrigins = setOf("https://demo.local")),
+        // device/toast/clipboard/share are registered by the SDK already.
+        // Re-scope them so only our own document can call them: a page
+        // google.com serves must not reach the host's clipboard.
+        jsView.registerStandardModules(
+            ModulePolicy(allowedOrigins = setOf("https://demo.local"))
         )
         lifecycle.addObserver(jsView)
 
         val url = intent.getStringExtra("url") ?: DEFAULT_URL
         if (intent.getStringExtra("local") != null) loadLocal() else jsView.load(url)
 
-        findViewById<TextView>(R.id.status).text = "history: ${jsView.history.size} entry"
+        findViewById<TextView>(R.id.status).text = "history: ${jsView.historyLength} entry"
 
         findViewById<Chip>(R.id.chipHome).setOnClickListener {
             jsView.load(DEFAULT_URL)
@@ -98,31 +94,6 @@ class MainActivity : AppCompatActivity() {
     private fun loadLocal() {
         val html = assets.open("demo-app.html").bufferedReader().use { it.readText() }
         jsView.loadHtml(html, "https://demo.local/index.html")
-    }
-
-    /** The only route JS has to Android APIs: a typed, scoped module. */
-    private inner class DeviceModule : NativeModule {
-        override val name = "device"
-
-        override fun call(method: String, args: JSONArray, responder: Responder) {
-            when (method) {
-                "info" -> responder.resolve(JSONObject().apply {
-                    put("model", android.os.Build.MODEL)
-                    put("sdk", android.os.Build.VERSION.SDK_INT)
-                    put("manufacturer", android.os.Build.MANUFACTURER)
-                })
-                "toast" -> {
-                    val text = args.optString(0, "")
-                    runOnUiThread {
-                        android.widget.Toast.makeText(
-                            this@MainActivity, text, android.widget.Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                    responder.resolve(null)
-                }
-                else -> responder.reject("unknown method: $method")
-            }
-        }
     }
 
     private companion object {

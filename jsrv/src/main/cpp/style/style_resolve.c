@@ -22,6 +22,9 @@ void style_engine_clear_sheets(style_engine* e) {
     for (uint32_t i = 0; i < e->sheet_count; i++) {
         css_stylesheet_free(e->sheets[i].sheet);
         free(e->sheets[i].media_active);
+        /* Zero the slot: it will be reused by the next sheet, and a stale
+         * media_active left here is freed a second time on the next clear. */
+        memset(&e->sheets[i], 0, sizeof(e->sheets[i]));
     }
     e->sheet_count = 0;
 }
@@ -47,6 +50,8 @@ int style_engine_add_sheet(style_engine* e, css_stylesheet* sheet) {
         e->sheet_cap = nc;
     }
     style_sheet_entry* entry = &e->sheets[e->sheet_count++];
+    /* Never inherit anything from whatever occupied this slot before. */
+    memset(entry, 0, sizeof(*entry));
     entry->sheet = sheet;
     if (sheet->media_count) {
         entry->media_active = (uint8_t*)calloc(sheet->media_count, 1);
