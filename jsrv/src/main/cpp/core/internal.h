@@ -94,6 +94,12 @@ struct jsrv_view {
     int              active;
     int              loaded;
 
+    /* text editing */
+    jsrv_node        focus_node;
+    uint32_t         caret;          /* byte offset into the focused value */
+    uint32_t         composing_len;  /* bytes of in-progress IME composition */
+    int64_t          caret_blink_ms;
+
     /* pointer tracking */
     jsrv_node        pointer_target;
     jsrv_node        hover_target;

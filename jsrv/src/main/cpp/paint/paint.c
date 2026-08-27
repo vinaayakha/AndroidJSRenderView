@@ -182,6 +182,58 @@ static void paint_paragraph(paint_ctx* c, const node* n) {
     }
 }
 
+/* The caret sits at a byte offset in the value, which may be mid-line and
+ * mid-piece; find the piece containing it and measure the prefix. */
+static void paint_caret(paint_ctx* c, const node* n, uint32_t offset) {
+    const text_paragraph* p = (const text_paragraph*)n->paragraph;
+    const computed_style* s = &n->computed;
+
+    css_resolve_ctx ctx = {
+        .percent_basis  = n->w,
+        .font_size      = s->font_size.value,
+        .root_font_size = c->env->root_font_size,
+        .viewport_w     = c->env->viewport_w,
+        .viewport_h     = c->env->viewport_h,
+    };
+    float pad_l = css_len_resolve(s->padding[EDGE_LEFT], &ctx, 0.f) + s->border_width[EDGE_LEFT];
+    float pad_t = css_len_resolve(s->padding[EDGE_TOP], &ctx, 0.f) + s->border_width[EDGE_TOP];
+
+    float x = pad_l;
+    float y = pad_t;
+    float height = s->font_size.value * 1.2f;
+
+    if (p && p->line_count) {
+        const text_line* line = &p->lines[p->line_count - 1];
+        height = line->height > 0.f ? line->height : height;
+        y = pad_t + line->y;
+        x = pad_l + line->width;
+
+        /* An exact offset lands inside a piece; walk to it when the caret is
+         * not simply at the end. */
+        for (uint32_t li = 0; li < p->line_count; li++) {
+            const text_line* ln = &p->lines[li];
+            for (uint32_t pi = 0; pi < ln->piece_count; pi++) {
+                const text_piece* piece = &p->pieces[ln->first_piece + pi];
+                if (offset < piece->offset || offset > piece->offset + piece->len) continue;
+                const text_run* run = &p->runs[piece->run_index];
+                jsrv_text_metrics m;
+                memset(&m, 0, sizeof(m));
+                m.struct_size = sizeof(m);
+                jsrv_str prefix = {run->text + piece->offset, offset - piece->offset};
+                c->env->host->measure_text(c->env->host->user, run->font_id, prefix, &m);
+                x = pad_l + piece->x + m.width;
+                y = pad_t + ln->y;
+                height = ln->height > 0.f ? ln->height : height;
+                li = p->line_count;
+                break;
+            }
+        }
+    }
+
+    jsrv_rect caret = {x, y, x + 1.5f, y + height};
+    dl_draw_rect(c->dl, caret, s->color);
+}
+
 static void paint_node(paint_ctx* c, jsrv_node handle, float origin_x, float origin_y);
 
 /* Children are painted in two passes so positioned/z-index boxes land above
@@ -258,7 +310,11 @@ static void paint_node(paint_ctx* c, jsrv_node handle, float origin_x, float ori
         dl_place_native_view(c->dl, n->native_view_id, rect_of(0.f, 0.f, n->w, n->h));
     } else if (n->paragraph) {
         if (!s->visibility_hidden) paint_paragraph(c, n);
+        if (handle == c->env->focus_node && c->env->caret_visible)
+            paint_caret(c, n, c->env->caret_offset);
     } else {
+        if (handle == c->env->focus_node && c->env->caret_visible)
+            paint_caret(c, n, c->env->caret_offset);
         /* Scroll offset applies to children only, not to the box itself. */
         float sx = -n->scroll_x, sy = -n->scroll_y;
         if (sx != 0.f || sy != 0.f) dl_translate(c->dl, sx, sy);

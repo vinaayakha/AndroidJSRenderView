@@ -3,104 +3,95 @@
 <head>
 <meta charset="utf-8">
 <style>
-  body {
-    background: #0f1420;
-    color: #e6edf3;
-    font-family: sans-serif;
-    padding: 20px;
-  }
-  .card {
-    background: linear-gradient(160deg, #1c2333, #141a28);
-    border: 1px solid #2a3348;
-    border-radius: 14px;
-    padding: 18px;
-    margin-bottom: 14px;
-  }
-  h1 { font-size: 22px; font-weight: 700; margin-bottom: 4px; color: #7dd3fc; }
-  .sub { font-size: 13px; color: #8b98ad; }
-  .row { display: flex; flex-direction: row; align-items: center;
-         gap: 10px; margin-top: 14px; }
-  .btn {
-    background: #2563eb;
-    border-radius: 10px;
-    padding: 12px 18px;
-    color: #ffffff;
-    font-weight: 600;
-    font-size: 15px;
-  }
-  .btn.ghost { background: #232c40; color: #9fb3d0; }
-  .btn:active { background: #1d4ed8; }
-  .count { font-size: 34px; font-weight: 700; color: #f0f6fc; }
-  .pill {
-    background: #10331f; color: #4ade80; border-radius: 999px;
-    padding: 5px 12px; font-size: 12px;
-  }
-  .wrap { font-size: 14px; color: #a8b6cc; line-height: 1.5; margin-top: 8px; }
+  body { background:#0f1420; color:#e6edf3; font-family:sans-serif; padding:18px; }
+  .card { background:linear-gradient(160deg,#1c2333,#141a28); border:1px solid #2a3348;
+          border-radius:14px; padding:16px; margin-bottom:12px; }
+  h1 { font-size:20px; font-weight:700; color:#7dd3fc; margin:0 0 6px 0; }
+  .sub { font-size:13px; color:#8b98ad; }
+  .row { display:flex; flex-direction:row; align-items:center; gap:10px; margin-top:12px; }
+  .btn { background:#2563eb; border-radius:10px; padding:11px 16px; color:#fff;
+         font-weight:600; font-size:15px; text-align:center; }
+  .btn.ghost { background:#232c40; color:#9fb3d0; }
+  .btn:active { background:#1d4ed8; }
+  input { display:inline-block; background:#0b1020; color:#e6edf3;
+          border:1px solid #2a3348; border-radius:9px; padding:11px 12px;
+          font-size:15px; width:100%; }
+  .val { font-size:15px; color:#4ade80; margin-top:10px; }
+  .count { font-size:30px; font-weight:700; color:#f0f6fc; }
 </style>
 </head>
 <body>
   <script>
-    // No bundler here on purpose: this exercises the same DOM the runtime
-    // gives a real React build, just written out by hand.
-    var root = document.body;
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = String(text);
+    return n;
+  }
+  var root = document.body;
 
-    function el(tag, cls, text) {
-      var n = document.createElement(tag);
-      if (cls) n.className = cls;
-      if (text != null) n.textContent = String(text);
-      return n;
-    }
+  // ---- header -----------------------------------------------------
+  var head = el('div', 'card');
+  head.appendChild(el('h1', null, 'JsRenderView'));
+  head.appendChild(el('div', 'sub', 'QuickJS + Yoga + native Canvas. No WebView.'));
+  root.appendChild(head);
 
-    var card = el('div', 'card');
-    card.appendChild(el('h1', null, 'JsRenderView'));
-    card.appendChild(el('div', 'sub', 'QuickJS + Yoga + native Canvas. No WebView.'));
+  // ---- soft keyboard ----------------------------------------------
+  var kb = el('div', 'card');
+  kb.appendChild(el('h1', null, 'Keyboard'));
+  kb.appendChild(el('div', 'sub', 'Tap the field: real IME, composing text, caret.'));
+  var input = document.createElement('input');
+  input.setAttribute('placeholder', 'Type something…');
+  var inputRow = el('div', 'row');
+  inputRow.appendChild(input);
+  kb.appendChild(inputRow);
+  var echo = el('div', 'val', 'value: (empty)');
+  kb.appendChild(echo);
+  input.addEventListener('input', function () {
+    var v = input.value;
+    echo.textContent = 'value: ' + (v || '(empty)');
+  });
+  root.appendChild(kb);
 
-    var pill = el('div', 'pill', 'route: ' + location.pathname);
-    var pillRow = el('div', 'row');
-    pillRow.appendChild(pill);
-    card.appendChild(pillRow);
-    root.appendChild(card);
+  // ---- localStorage -----------------------------------------------
+  var store = el('div', 'card');
+  store.appendChild(el('h1', null, 'localStorage'));
+  store.appendChild(el('div', 'sub', 'Backed by SharedPreferences. Survives a cold start.'));
+  var launches = parseInt(localStorage.getItem('launches') || '0', 10) + 1;
+  localStorage.setItem('launches', String(launches));
+  store.appendChild(el('div', 'count', launches));
+  store.appendChild(el('div', 'sub', 'launches recorded'));
+  var clearRow = el('div', 'row');
+  var clearBtn = el('div', 'btn ghost', 'Clear storage');
+  clearBtn.addEventListener('click', function () {
+    localStorage.clear();
+    clearBtn.textContent = 'Cleared — relaunch to see 1';
+  });
+  clearRow.appendChild(clearBtn);
+  store.appendChild(clearRow);
+  root.appendChild(store);
 
-    var counterCard = el('div', 'card');
-    var count = 0;
-    var display = el('div', 'count', '0');
-    counterCard.appendChild(display);
-
-    var row = el('div', 'row');
-    var inc = el('div', 'btn', 'Increment');
-    var reset = el('div', 'btn ghost', 'Reset');
-    inc.addEventListener('click', function () {
-      count++;
-      display.textContent = String(count);
-    });
-    reset.addEventListener('click', function () {
-      count = 0;
-      display.textContent = '0';
-    });
-    row.appendChild(inc);
-    row.appendChild(reset);
-    counterCard.appendChild(row);
-    root.appendChild(counterCard);
-
-    var textCard = el('div', 'card');
-    textCard.appendChild(el('h1', null, 'Text layout'));
-    textCard.appendChild(el('div', 'wrap',
-      'This paragraph is measured and line-broken by the native layout ' +
-      'engine, using Android’s own text stack for shaping and metrics, ' +
-      'then painted through a display list with one JNI call per frame.'));
-    root.appendChild(textCard);
-
-    // Prove timers and rAF are live.
-    var tickCard = el('div', 'card');
-    var tick = el('div', 'sub', 'tick 0');
-    tickCard.appendChild(tick);
-    root.appendChild(tickCard);
-    var t = 0;
-    setInterval(function () { tick.textContent = 'tick ' + (++t); }, 1000);
-
-    window.addEventListener('popstate', function () {
-      pill.textContent = 'route: ' + location.pathname;
-    });
+  // ---- native bridge ----------------------------------------------
+  var nat = el('div', 'card');
+  nat.appendChild(el('h1', null, 'Android APIs'));
+  nat.appendChild(el('div', 'sub', 'Typed modules, permission-gated, promise-returning.'));
+  var out = el('div', 'val', 'tap to call Native.device.info()');
+  var natRow = el('div', 'row');
+  var askBtn = el('div', 'btn', 'device.info()');
+  var toastBtn = el('div', 'btn ghost', 'toast()');
+  askBtn.addEventListener('click', function () {
+    Native.device.info().then(function (info) {
+      out.textContent = info.manufacturer + ' ' + info.model + ' · SDK ' + info.sdk;
+    }).catch(function (e) { out.textContent = 'error: ' + e.message; });
+  });
+  toastBtn.addEventListener('click', function () {
+    Native.device.toast('Hello from JavaScript');
+  });
+  natRow.appendChild(askBtn);
+  natRow.appendChild(toastBtn);
+  nat.appendChild(natRow);
+  nat.appendChild(out);
+  root.appendChild(nat);
   </script>
 </body>
 </html>

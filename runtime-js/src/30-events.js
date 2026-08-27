@@ -115,6 +115,13 @@ N.setOnEvent(function (handle, type, numbers, detail) {
     var target = registry.get(handle);
     if (!target) return;
 
+    /* A native edit changed the control's value; refresh the JS mirror
+     * before any handler reads it. */
+    if (type === 'input' && target._attrs) {
+        var live = N.getAttribute(handle, 'value');
+        target._attrs['value'] = live == null ? '' : live;
+    }
+
     var event = new JsrvEvent(type, { bubbles: true, cancelable: true });
     if (numbers && numbers.length >= 2) {
         event.clientX = event.pageX = event.x = numbers[0];

@@ -13,9 +13,15 @@ import android.os.Looper
 import android.os.Parcelable
 import android.util.AttributeSet
 import android.util.Log
+import android.text.InputType
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -80,6 +86,10 @@ open class JsRenderView @JvmOverloads constructor(
     private var pendingSrc: String? = null
     private var pumpScheduled = false
 
+    /** Non-null while a JS text field holds focus and the IME is up. */
+    private var imeInputType: Int? = null
+    private var storagePrefs: android.content.SharedPreferences? = null
+
     /** Route handed to the SPA on load, and settable at any time. */
     var open: String = "/"
         set(value) {
@@ -128,6 +138,7 @@ open class JsRenderView @JvmOverloads constructor(
         pendingSrc = null
         if (handle == 0L) return
         loadedOrigin = originOf(url)
+        storagePrefs = null
         val status = nLoadUrl(handle, url)
         if (status != 0) onScriptError("load failed with status $status", null)
     }
@@ -137,6 +148,7 @@ open class JsRenderView @JvmOverloads constructor(
         pendingSrc = null
         if (handle == 0L) return
         loadedOrigin = originOf(baseUrl)
+        storagePrefs = null
         nLoadHtml(handle, html, baseUrl)
     }
 
@@ -304,6 +316,158 @@ open class JsRenderView @JvmOverloads constructor(
         if (nNeedsFrame(handle)) postInvalidateOnAnimation()
     }
 
+    // --------------------------------------------------------------- IME
+
+    override fun onCheckIsTextEditor(): Boolean = imeInputType != null
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        val type = imeInputType ?: return null
+        outAttrs.inputType = type
+        outAttrs.imeOptions = EditorInfo.IME_ACTION_DONE or
+            EditorInfo.IME_FLAG_NO_FULLSCREEN or
+            EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        outAttrs.initialSelStart = -1
+        outAttrs.initialSelEnd = -1
+        return JsInputConnection()
+    }
+
+    /**
+     * Bridges the IME to the focused JS field.
+     *
+     * `fullEditor = false` keeps this connection from pretending to own an
+     * Editable: the text of record lives in the DOM, and mirroring it here
+     * would give two sources of truth that drift the moment JS writes to
+     * `input.value`.
+     */
+    private inner class JsInputConnection : BaseInputConnection(this@JsRenderView, false) {
+
+        override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            if (handle == 0L) return false
+            nImeCommit(handle, text?.toString() ?: "")
+            invalidate()
+            scheduleFrame()
+            return true
+        }
+
+        override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            if (handle == 0L) return false
+            nImeCompose(handle, text?.toString() ?: "")
+            invalidate()
+            scheduleFrame()
+            return true
+        }
+
+        override fun finishComposingText(): Boolean {
+            if (handle == 0L) return false
+            // Freeze whatever is composing into committed text.
+            nImeCommit(handle, "")
+            return true
+        }
+
+        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            if (handle == 0L) return false
+            nImeDelete(handle, beforeLength, afterLength)
+            invalidate()
+            scheduleFrame()
+            return true
+        }
+
+        override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence {
+            val text = if (handle == 0L) null else nFocusedText(handle)
+            return text?.takeLast(n) ?: ""
+        }
+
+        override fun getTextAfterCursor(n: Int, flags: Int): CharSequence = ""
+
+        override fun sendKeyEvent(event: KeyEvent?): Boolean {
+            if (event == null || handle == 0L) return false
+            if (event.action != KeyEvent.ACTION_DOWN) return true
+            return when (event.keyCode) {
+                KeyEvent.KEYCODE_DEL -> { nImeDelete(handle, 1, 0); invalidate(); true }
+                KeyEvent.KEYCODE_ENTER -> { hideIme(); true }
+                else -> {
+                    val ch = event.unicodeChar
+                    if (ch != 0) { nImeCommit(handle, ch.toChar().toString()); invalidate(); true }
+                    else false
+                }
+            }
+        }
+
+        override fun performEditorAction(actionCode: Int): Boolean {
+            hideIme()
+            return true
+        }
+    }
+
+    @Suppress("unused")
+    private fun nativeImeShow(kind: Int, current: String, selStart: Int, selEnd: Int) {
+        imeInputType = when (kind) {
+            1 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            2 -> InputType.TYPE_CLASS_NUMBER
+            3 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            4 -> InputType.TYPE_CLASS_PHONE
+            5 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            else -> InputType.TYPE_CLASS_TEXT
+        }
+        isFocusable = true
+        isFocusableInTouchMode = true
+        requestFocus()
+        // The IME caches the editor's attributes, so it has to be told they
+        // changed before show() will pick up a different input type.
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.restartInput(this)
+        imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    @Suppress("unused")
+    private fun nativeImeHide() {
+        imeInputType = null
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(windowToken, 0)
+    }
+
+    private fun hideIme() {
+        if (handle != 0L) nClearFocus(handle)
+        nativeImeHide()
+        invalidate()
+        scheduleFrame()
+    }
+
+    // ------------------------------------------------------- Storage
+
+    private fun prefs(): android.content.SharedPreferences {
+        storagePrefs?.let { return it }
+        // Scoped per origin, the way a browser scopes localStorage: one
+        // page's data must not be readable by the next page the server
+        // decides to serve.
+        val scope = loadedOrigin?.let { "jsrv_ls_" + it.hashCode().toUInt().toString(16) }
+            ?: "jsrv_ls_default"
+        return context.getSharedPreferences(scope, Context.MODE_PRIVATE)
+            .also { storagePrefs = it }
+    }
+
+    @Suppress("unused")
+    private fun nativeStorageGet(key: String): ByteArray? =
+        prefs().getString(key, null)?.toByteArray(Charsets.UTF_8)
+
+    @Suppress("unused")
+    private fun nativeStorageSet(key: String, value: String) {
+        prefs().edit().putString(key, value).apply()
+    }
+
+    @Suppress("unused")
+    private fun nativeStorageRemove(key: String) {
+        prefs().edit().remove(key).apply()
+    }
+
+    @Suppress("unused")
+    private fun nativeStorageClear() {
+        prefs().edit().clear().apply()
+    }
+
+    @Suppress("unused")
+    private fun nativeStorageKeys(): String = prefs().all.keys.joinToString("\n")
+
     // ------------------------------------------------------------- Input
 
     @Suppress("ClickableViewAccessibility")
@@ -328,8 +492,54 @@ open class JsRenderView @JvmOverloads constructor(
         if (action == 0 && consumed) parent?.requestDisallowInterceptTouchEvent(true)
         if (action == 2 || action == 3) parent?.requestDisallowInterceptTouchEvent(false)
 
+        // Native decides focus on tap; mirror the resulting IME state here.
+        if (action == 2 && imeInputType != null && !onCheckIsTextEditor()) hideIme()
+
         scheduleFrame()
         return consumed || action == 0
+    }
+
+    /*
+     * Key events arrive by two different routes and both have to work: the
+     * soft keyboard goes through InputConnection, while hardware keyboards
+     * and injected events (adb, accessibility tools) come through here.
+     */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (handle == 0L) return super.onKeyDown(keyCode, event)
+
+        // Let JS see the key first; a handler may preventDefault.
+        val consumedByJs = nKey(handle, keyCode, event.metaState, true,
+                               event.unicodeChar.takeIf { it != 0 }
+                                   ?.toChar()?.toString() ?: "")
+
+        if (imeInputType != null) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_DEL -> { nImeDelete(handle, 1, 0); afterEdit(); return true }
+                KeyEvent.KEYCODE_FORWARD_DEL -> { nImeDelete(handle, 0, 1); afterEdit(); return true }
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> { hideIme(); return true }
+                KeyEvent.KEYCODE_ESCAPE -> { hideIme(); return true }
+                else -> {
+                    val ch = event.unicodeChar
+                    if (ch != 0) {
+                        nImeCommit(handle, ch.toChar().toString())
+                        afterEdit()
+                        return true
+                    }
+                }
+            }
+        }
+        return consumedByJs || super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (handle == 0L) return super.onKeyUp(keyCode, event)
+        val consumed = nKey(handle, keyCode, event.metaState, false, "")
+        return consumed || super.onKeyUp(keyCode, event)
+    }
+
+    private fun afterEdit() {
+        invalidate()
+        scheduleFrame()
     }
 
     // ------------------------------------------------------- State saving
@@ -712,6 +922,11 @@ open class JsRenderView @JvmOverloads constructor(
                                        height: Float, ok: Boolean)
     private external fun nEmit(handle: Long, name: String, payload: String)
     private external fun nEvalRuntime(handle: Long, source: String, name: String): String?
+    private external fun nImeCommit(handle: Long, text: String)
+    private external fun nImeCompose(handle: Long, text: String)
+    private external fun nImeDelete(handle: Long, before: Int, after: Int)
+    private external fun nFocusedText(handle: Long): String?
+    private external fun nClearFocus(handle: Long): Boolean
     private external fun nSaveState(handle: Long): ByteArray?
     private external fun nRestoreState(handle: Long, data: ByteArray)
 

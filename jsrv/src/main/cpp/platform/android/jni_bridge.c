@@ -268,6 +268,54 @@ JNIEXPORT jboolean JNICALL JNI_FN(nBack)(JNIEnv* env, jobject thiz, jlong handle
 }
 
 /* ------------------------------------------------------------------ */
+/* Text editing                                                        */
+/* ------------------------------------------------------------------ */
+
+JNIEXPORT void JNICALL JNI_FN(nImeCommit)(JNIEnv* env, jobject thiz, jlong handle,
+                                          jstring text) {
+    jsrv_peer* p = peer_of(handle);
+    if (!p) return;
+    jstr t = take_str(env, text);
+    jsrv_str s = {t.ptr, t.len};
+    jsrv_view_ime_commit(p->view, s);
+    release_str(&t);
+}
+
+JNIEXPORT void JNICALL JNI_FN(nImeCompose)(JNIEnv* env, jobject thiz, jlong handle,
+                                           jstring text) {
+    jsrv_peer* p = peer_of(handle);
+    if (!p) return;
+    jstr t = take_str(env, text);
+    jsrv_str s = {t.ptr, t.len};
+    jsrv_view_ime_set_composing(p->view, s);
+    release_str(&t);
+}
+
+JNIEXPORT void JNICALL JNI_FN(nImeDelete)(JNIEnv* env, jobject thiz, jlong handle,
+                                          jint before, jint after) {
+    jsrv_peer* p = peer_of(handle);
+    if (p) jsrv_view_ime_delete(p->view, before, after);
+}
+
+JNIEXPORT jstring JNICALL JNI_FN(nFocusedText)(JNIEnv* env, jobject thiz,
+                                               jlong handle) {
+    jsrv_peer* p = peer_of(handle);
+    if (!p) return NULL;
+    char* text = NULL;
+    size_t len = 0;
+    if (jsrv_view_focused_text(p->view, &text, &len) != JSRV_OK || !text) return NULL;
+    jstring out = (*env)->NewStringUTF(env, text);
+    jsrv_free(text);
+    return out;
+}
+
+JNIEXPORT jboolean JNICALL JNI_FN(nClearFocus)(JNIEnv* env, jobject thiz,
+                                               jlong handle) {
+    jsrv_peer* p = peer_of(handle);
+    return p && jsrv_view_clear_focus(p->view) ? JNI_TRUE : JNI_FALSE;
+}
+
+/* ------------------------------------------------------------------ */
 /* Async delivery                                                      */
 /* ------------------------------------------------------------------ */
 

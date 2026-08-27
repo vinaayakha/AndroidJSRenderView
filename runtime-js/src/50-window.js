@@ -250,8 +250,25 @@ window.getComputedStyle = function (el) {
 window.getSelection = function () { return null; };
 window.alert = function (msg) { console.warn('alert:', msg); };
 
-/* Some bundles feature-detect on these before using them. */
-window.localStorage = (function () {
+/*
+ * localStorage is backed by the host (SharedPreferences), scoped to the
+ * document origin. It survives process death, which is the whole point —
+ * an in-memory map looks identical until the first cold start.
+ */
+window.localStorage = {
+    getItem: function (k) { return N.storageGet(String(k)); },
+    setItem: function (k, v) { N.storageSet(String(k), String(v)); },
+    removeItem: function (k) { N.storageRemove(String(k)); },
+    clear: function () { N.storageClear(); },
+    key: function (i) {
+        var keys = N.storageKeys();
+        return i >= 0 && i < keys.length ? keys[i] : null;
+    },
+    get length() { return N.storageKeys().length; },
+};
+
+/* sessionStorage really is per-session, so it stays in memory. */
+window.sessionStorage = (function () {
     var store = Object.create(null);
     return {
         getItem: function (k) { return k in store ? store[k] : null; },
@@ -262,4 +279,3 @@ window.localStorage = (function () {
         get length() { return Object.keys(store).length; },
     };
 })();
-window.sessionStorage = window.localStorage;

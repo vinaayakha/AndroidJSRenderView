@@ -218,6 +218,27 @@ typedef struct jsrv_host {
     void     (*native_view_update)(void* user, uint32_t view_id, jsrv_str props_json);
     void     (*native_view_destroy)(void* user, uint32_t view_id);
 
+    /**
+     * Persistent key/value storage backing localStorage. The host scopes it
+     * per document origin, the same way a browser does — one page's data
+     * must not be readable by the next page the server serves.
+     * Values are freed with cache_free.
+     */
+    void     (*storage_get)(void* user, jsrv_str key, uint8_t** out, size_t* out_len);
+    void     (*storage_set)(void* user, jsrv_str key, const uint8_t* data, size_t len);
+    void     (*storage_remove)(void* user, jsrv_str key);
+    void     (*storage_clear)(void* user);
+    /** Writes NUL-separated keys; returns the count. */
+    uint32_t (*storage_keys)(void* user, char* out_buf, uint32_t buf_size);
+
+    /**
+     * Soft keyboard. `current_text` seeds the IME's view of the edit buffer
+     * so autocorrect and composing regions behave.
+     */
+    void (*ime_show)(void* user, uint32_t input_type, jsrv_str current_text,
+                     uint32_t selection_start, uint32_t selection_end);
+    void (*ime_hide)(void* user);
+
     /** Persistent cache for fetched bundles. Return bytes or 0 length. */
     void (*cache_get)(void* user, jsrv_str key, uint8_t** out, size_t* out_len);
     void (*cache_put)(void* user, jsrv_str key, const uint8_t* data, size_t len);
@@ -412,6 +433,20 @@ JSRV_API int jsrv_view_dispatch_key(jsrv_view*, int32_t key_code, int32_t meta,
                                     int down, jsrv_str characters);
 /** Android back press. Returns 1 if JS routing handled it. */
 JSRV_API int jsrv_view_dispatch_back(jsrv_view*);
+
+/* ------------------------------------------------------------------ */
+/* Text editing                                                        */
+/* ------------------------------------------------------------------ */
+/* Driven by the host's InputConnection, so the IME's own model of the
+ * edit buffer stays the authority for composing text and autocorrect. */
+
+JSRV_API void jsrv_view_ime_commit(jsrv_view*, jsrv_str text);
+JSRV_API void jsrv_view_ime_set_composing(jsrv_view*, jsrv_str text);
+JSRV_API void jsrv_view_ime_delete(jsrv_view*, int32_t before, int32_t after);
+/** Current text of the focused editable, for the InputConnection to mirror. */
+JSRV_API jsrv_status jsrv_view_focused_text(jsrv_view*, char** out, size_t* out_len);
+/** Blur whatever is focused; returns 1 if something was. */
+JSRV_API int jsrv_view_clear_focus(jsrv_view*);
 
 /* ------------------------------------------------------------------ */
 /* State save/restore (RecyclerView rebind, config change)             */

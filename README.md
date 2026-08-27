@@ -84,6 +84,43 @@ clang -I jsrv/src/main/cpp -I jsrv/src/main/cpp/include -std=c11 \
   jsrv/src/main/cpp/core/{arena,strpool}.c && /tmp/csstest
 ```
 
+## Against WebView
+
+The goal is WebView's useful surface without its cost, embeddable anywhere a
+`View` goes, with gated access to Android APIs.
+
+| | WebView | jsrv |
+|---|---|---|
+| Binary cost | ~100 MB system component, separate process, own renderer | **1.5 MB** stripped per ABI, in-process |
+| Embedding | A `View`, but heavyweight; nesting in scrollers is a known pain | `ViewGroup` subclass; `onMeasure` asks the real layout engine, so `wrap_content` works |
+| JS ↔ native | `@JavascriptInterface` — reflection, any loaded page reaches it | Typed modules, permission-gated, origin-scoped, no reflection |
+| HTML/CSS/DOM | Full Chromium | Subset — see below |
+| Text | Chromium's stack | Android's own: shaping, fallback, emoji, bidi for free |
+| Images | Everything | Whatever `BitmapFactory` decodes |
+| Storage | Real origin-scoped storage | `localStorage` → `SharedPreferences`, scoped per origin |
+| Keyboard | Full IME | Real `InputConnection`: composing text, autocorrect, caret, input types |
+| Canvas 2D / WebGL / WebGPU | Yes | **No** — see below |
+| Workers, IndexedDB, service workers | Yes | No |
+
+### Where GPU content stands
+
+WebGPU is not on the near roadmap and pretending otherwise would be
+dishonest: an implementation means Dawn or wgpu-native, and either adds
+roughly 8–10 MB per ABI — the exact bloat this project exists to avoid.
+The ladder, cheapest first:
+
+1. **Available today.** `<native-view type="gl">` hosts a real
+   `SurfaceView`/`GLSurfaceView`. JS lays it out; the host owns what is
+   drawn in it. Costs nothing and covers maps, video and custom GPU views.
+2. **Tractable.** A WebGL2 subset over GLES3. GLSL ES passes straight
+   through, so there is no shader translation to write — a few thousand
+   lines of C, no new dependency.
+3. **Expensive.** WebGPU via wgpu-native, as an opt-in artifact so apps
+   that do not need it do not pay for it.
+
+Canvas 2D is a better near-term fit than either: the display list already
+speaks in the primitives it needs.
+
 ## Known limits
 
 These are deliberate or unfinished, not accidental:
@@ -93,16 +130,19 @@ These are deliberate or unfinished, not accidental:
   page have actually been run through it. Root event delegation, the
   property-vs-attribute tables and input value interception are the parts
   most likely to need work. `preact/compat` is the low-risk path.
-- **No CSS grid, floats or true inline flow.** An element whose children are
-  all inline becomes one measured paragraph; mixed inline/block boxes stack.
+- **No CSS grid, floats, or a true inline formatting context.** Inline-level
+  siblings flow in a wrapping row, which puts them beside each other and
+  wraps them, but there is no baseline alignment across differing font
+  sizes and no per-line boxes. Mixed inline-and-block children still stack.
+  This is the single largest remaining rendering gap.
+- **No tables.** Modelled as nested flex, which keeps rows on rows and
+  cells beside each other and gets column widths wrong.
 - **Bare import specifiers do not resolve.** There is no package map, so the
   bundle must already be bundled. The loader warns rather than failing late.
 - **Computed dynamic imports are unreachable.** The loader pre-fetches the
   graph by scanning for literal specifiers, because module resolution inside
   the engine is synchronous and must not block on I/O. `import(someVar)`
   cannot be seen.
-- **No images yet.** `DRAW_IMAGE` exists in the display list and nothing
-  emits it.
 - **Single-threaded.** JS, layout and paint all run on the UI thread. That
   makes `onMeasure` honest and removes a class of commit races; moving frame
   production off-thread is a change to `JsRenderView` and nothing below it.

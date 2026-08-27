@@ -107,6 +107,33 @@ Element.prototype.removeAttribute = function (name) {
     if (this._h) N.removeAttribute(this._h, name);
 };
 
+/*
+ * `value` is a live property, not a cached attribute.
+ *
+ * The IME edits the control natively, so a JS-side copy goes stale the
+ * moment the user types. Reading through to native keeps one source of
+ * truth, which is what lets `input.value = ''` genuinely clear the field.
+ */
+Object.defineProperty(Element.prototype, 'value', {
+    configurable: true,
+    get: function () {
+        if (!this._h) return this._attrs['value'] || '';
+        var v = N.getAttribute(this._h, 'value');
+        return v == null ? '' : v;
+    },
+    set: function (v) { this.setAttribute('value', v == null ? '' : String(v)); },
+});
+
+Object.defineProperty(Element.prototype, 'checked', {
+    configurable: true,
+    get: function () { return this.hasAttribute('checked'); },
+    set: function (v) {
+        if (v) this.setAttribute('checked', '');
+        else this.removeAttribute('checked');
+        N.setPseudo(this._h, PSEUDO.checked, !!v);
+    },
+});
+
 Element.prototype.setAttributeNS = function (ns, name, value) { this.setAttribute(name, value); };
 Element.prototype.getAttributeNS = function (ns, name) { return this.getAttribute(name); };
 Element.prototype.removeAttributeNS = function (ns, name) { this.removeAttribute(name); };

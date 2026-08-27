@@ -220,6 +220,108 @@ static void host_native_view_destroy(void* user, uint32_t id) {
     END_ENV(h);
 }
 
+static void host_storage_get(void* user, jsrv_str key, uint8_t** out, size_t* out_len) {
+    android_host* h = (android_host*)user;
+    *out = NULL;
+    *out_len = 0;
+    WITH_ENV(h, env);
+    jstring jk = new_jstring(env, key);
+    jbyteArray arr = (jbyteArray)(*env)->CallObjectMethod(env, h->peer, h->m_storage_get, jk);
+    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); arr = NULL; }
+    if (arr) {
+        jsize n = (*env)->GetArrayLength(env, arr);
+        uint8_t* buf = (uint8_t*)malloc((size_t)n + 1);
+        if (buf) {
+            (*env)->GetByteArrayRegion(env, arr, 0, n, (jbyte*)buf);
+            buf[n] = 0;
+            *out = buf;
+            *out_len = (size_t)n;
+        }
+        (*env)->DeleteLocalRef(env, arr);
+    }
+    (*env)->DeleteLocalRef(env, jk);
+    END_ENV(h);
+}
+
+static void host_storage_set(void* user, jsrv_str key, const uint8_t* data, size_t len) {
+    android_host* h = (android_host*)user;
+    WITH_ENV(h, env);
+    jstring jk = new_jstring(env, key);
+    jsrv_str vs = {(const char*)data, len};
+    jstring jv = new_jstring(env, vs);
+    (*env)->CallVoidMethod(env, h->peer, h->m_storage_set, jk, jv);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, jk);
+    (*env)->DeleteLocalRef(env, jv);
+    END_ENV(h);
+}
+
+static void host_storage_remove(void* user, jsrv_str key) {
+    android_host* h = (android_host*)user;
+    WITH_ENV(h, env);
+    jstring jk = new_jstring(env, key);
+    (*env)->CallVoidMethod(env, h->peer, h->m_storage_remove, jk);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, jk);
+    END_ENV(h);
+}
+
+static void host_storage_clear(void* user) {
+    android_host* h = (android_host*)user;
+    WITH_ENV(h, env);
+    (*env)->CallVoidMethod(env, h->peer, h->m_storage_clear);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    END_ENV(h);
+}
+
+static uint32_t host_storage_keys(void* user, char* out_buf, uint32_t buf_size) {
+    android_host* h = (android_host*)user;
+    if (buf_size) out_buf[0] = 0;
+    WITH_ENV_V(h, env, 0);
+    jstring joined = (jstring)(*env)->CallObjectMethod(env, h->peer, h->m_storage_keys);
+    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); joined = NULL; }
+
+    uint32_t count = 0;
+    if (joined) {
+        const char* s = (*env)->GetStringUTFChars(env, joined, NULL);
+        if (s) {
+            /* Java hands back one newline-separated string; rewrite the
+             * separators in place as NULs for the caller. */
+            uint32_t w = 0;
+            for (const char* p = s; *p && w + 1 < buf_size; p++) {
+                if (*p == '\n') { out_buf[w++] = 0; count++; }
+                else out_buf[w++] = *p;
+            }
+            if (w && out_buf[w - 1] != 0) { out_buf[w++] = 0; count++; }
+            if (w < buf_size) out_buf[w] = 0;
+            (*env)->ReleaseStringUTFChars(env, joined, s);
+        }
+        (*env)->DeleteLocalRef(env, joined);
+    }
+    END_ENV(h);
+    return count;
+}
+
+static void host_ime_show(void* user, uint32_t input_type, jsrv_str current,
+                          uint32_t sel_start, uint32_t sel_end) {
+    android_host* h = (android_host*)user;
+    WITH_ENV(h, env);
+    jstring jc = new_jstring(env, current);
+    (*env)->CallVoidMethod(env, h->peer, h->m_ime_show, (jint)input_type, jc,
+                           (jint)sel_start, (jint)sel_end);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, jc);
+    END_ENV(h);
+}
+
+static void host_ime_hide(void* user) {
+    android_host* h = (android_host*)user;
+    WITH_ENV(h, env);
+    (*env)->CallVoidMethod(env, h->peer, h->m_ime_hide);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    END_ENV(h);
+}
+
 static void host_cache_get(void* user, jsrv_str key, uint8_t** out, size_t* out_len) {
     android_host* h = (android_host*)user;
     *out = NULL;
@@ -292,6 +394,18 @@ android_host* android_host_create(JNIEnv* env, jobject peer) {
     h->m_native_view_update = (*env)->GetMethodID(env, cls, "nativeViewUpdate",
         "(ILjava/lang/String;)V");
     h->m_native_view_destroy = (*env)->GetMethodID(env, cls, "nativeViewDestroy", "(I)V");
+    h->m_storage_get = (*env)->GetMethodID(env, cls, "nativeStorageGet",
+        "(Ljava/lang/String;)[B");
+    h->m_storage_set = (*env)->GetMethodID(env, cls, "nativeStorageSet",
+        "(Ljava/lang/String;Ljava/lang/String;)V");
+    h->m_storage_remove = (*env)->GetMethodID(env, cls, "nativeStorageRemove",
+        "(Ljava/lang/String;)V");
+    h->m_storage_clear = (*env)->GetMethodID(env, cls, "nativeStorageClear", "()V");
+    h->m_storage_keys = (*env)->GetMethodID(env, cls, "nativeStorageKeys",
+        "()Ljava/lang/String;");
+    h->m_ime_show = (*env)->GetMethodID(env, cls, "nativeImeShow",
+        "(ILjava/lang/String;II)V");
+    h->m_ime_hide = (*env)->GetMethodID(env, cls, "nativeImeHide", "()V");
     h->m_cache_get = (*env)->GetMethodID(env, cls, "nativeCacheGet",
         "(Ljava/lang/String;)[B");
     h->m_cache_put = (*env)->GetMethodID(env, cls, "nativeCachePut",
@@ -317,6 +431,13 @@ android_host* android_host_create(JNIEnv* env, jobject peer) {
     h->host.native_view_create = host_native_view_create;
     h->host.native_view_update = host_native_view_update;
     h->host.native_view_destroy= host_native_view_destroy;
+    h->host.storage_get        = host_storage_get;
+    h->host.storage_set        = host_storage_set;
+    h->host.storage_remove     = host_storage_remove;
+    h->host.storage_clear      = host_storage_clear;
+    h->host.storage_keys       = host_storage_keys;
+    h->host.ime_show           = host_ime_show;
+    h->host.ime_hide           = host_ime_hide;
     h->host.cache_get          = host_cache_get;
     h->host.cache_put          = host_cache_put;
     h->host.cache_free         = host_cache_free;

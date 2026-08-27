@@ -11,6 +11,15 @@
     private int  nativeViewCreate(java.lang.String, java.lang.String);
     private void nativeViewUpdate(int, java.lang.String);
     private void nativeViewDestroy(int);
+    private void nativeImageRequest(int, java.lang.String);
+    private void nativeImageRelease(int);
+    private void nativeImeShow(int, java.lang.String, int, int);
+    private void nativeImeHide();
+    private byte[] nativeStorageGet(java.lang.String);
+    private void nativeStorageSet(java.lang.String, java.lang.String);
+    private void nativeStorageRemove(java.lang.String);
+    private void nativeStorageClear();
+    private java.lang.String nativeStorageKeys();
     private byte[] nativeCacheGet(java.lang.String);
     private void nativeCachePut(java.lang.String, byte[]);
     native <methods>;

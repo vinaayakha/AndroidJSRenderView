@@ -27,6 +27,13 @@ typedef struct android_host {
     jmethodID m_native_view_create;
     jmethodID m_native_view_update;
     jmethodID m_native_view_destroy;
+    jmethodID m_storage_get;
+    jmethodID m_storage_set;
+    jmethodID m_storage_remove;
+    jmethodID m_storage_clear;
+    jmethodID m_storage_keys;
+    jmethodID m_ime_show;
+    jmethodID m_ime_hide;
     jmethodID m_cache_get;
     jmethodID m_cache_put;
 

@@ -535,8 +535,95 @@ static JSValue js_viewport(JSContext* ctx, JSValueConst this_val,
 }
 
 /* ------------------------------------------------------------------ */
+/* Storage                                                             */
+/* ------------------------------------------------------------------ */
+
+static JSValue js_storage_get(JSContext* ctx, JSValueConst this_val,
+                              int argc, JSValueConst* argv) {
+    jsrv_engine_ctx* e = ctx_of(ctx);
+    if (!e->host || !e->host->storage_get) return JS_NULL;
+
+    size_t klen = 0;
+    const char* key = JS_ToCStringLen(ctx, &klen, argv[0]);
+    if (!key) return JS_EXCEPTION;
+
+    uint8_t* data = NULL;
+    size_t len = 0;
+    jsrv_str k = {key, klen};
+    e->host->storage_get(e->host->user, k, &data, &len);
+    JS_FreeCString(ctx, key);
+
+    if (!data) return JS_NULL;
+    JSValue out = JS_NewStringLen(ctx, (const char*)data, len);
+    if (e->host->cache_free) e->host->cache_free(e->host->user, data);
+    return out;
+}
+
+static JSValue js_storage_set(JSContext* ctx, JSValueConst this_val,
+                              int argc, JSValueConst* argv) {
+    jsrv_engine_ctx* e = ctx_of(ctx);
+    if (!e->host || !e->host->storage_set) return JS_UNDEFINED;
+
+    size_t klen = 0, vlen = 0;
+    const char* key = JS_ToCStringLen(ctx, &klen, argv[0]);
+    if (!key) return JS_EXCEPTION;
+    const char* value = JS_ToCStringLen(ctx, &vlen, argv[1]);
+    if (!value) { JS_FreeCString(ctx, key); return JS_EXCEPTION; }
+
+    jsrv_str k = {key, klen};
+    e->host->storage_set(e->host->user, k, (const uint8_t*)value, vlen);
+    JS_FreeCString(ctx, key);
+    JS_FreeCString(ctx, value);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_storage_remove(JSContext* ctx, JSValueConst this_val,
+                                 int argc, JSValueConst* argv) {
+    jsrv_engine_ctx* e = ctx_of(ctx);
+    if (!e->host || !e->host->storage_remove) return JS_UNDEFINED;
+    size_t klen = 0;
+    const char* key = JS_ToCStringLen(ctx, &klen, argv[0]);
+    if (!key) return JS_EXCEPTION;
+    jsrv_str k = {key, klen};
+    e->host->storage_remove(e->host->user, k);
+    JS_FreeCString(ctx, key);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_storage_clear(JSContext* ctx, JSValueConst this_val,
+                                int argc, JSValueConst* argv) {
+    jsrv_engine_ctx* e = ctx_of(ctx);
+    if (e->host && e->host->storage_clear) e->host->storage_clear(e->host->user);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_storage_keys(JSContext* ctx, JSValueConst this_val,
+                               int argc, JSValueConst* argv) {
+    jsrv_engine_ctx* e = ctx_of(ctx);
+    JSValue arr = JS_NewArray(ctx);
+    if (!e->host || !e->host->storage_keys) return arr;
+
+    /* One buffer of NUL-separated names beats a call per key. */
+    char buf[8192];
+    uint32_t count = e->host->storage_keys(e->host->user, buf, sizeof(buf));
+    const char* p = buf;
+    for (uint32_t i = 0; i < count; i++) {
+        size_t n = strlen(p);
+        JS_SetPropertyUint32(ctx, arr, i, JS_NewStringLen(ctx, p, n));
+        p += n + 1;
+        if ((size_t)(p - buf) >= sizeof(buf)) break;
+    }
+    return arr;
+}
+
+/* ------------------------------------------------------------------ */
 
 static const JSCFunctionListEntry kDomFuncs[] = {
+    JS_CFUNC_DEF("storageGet",       1, js_storage_get),
+    JS_CFUNC_DEF("storageSet",       2, js_storage_set),
+    JS_CFUNC_DEF("storageRemove",    1, js_storage_remove),
+    JS_CFUNC_DEF("storageClear",     0, js_storage_clear),
+    JS_CFUNC_DEF("storageKeys",      0, js_storage_keys),
     JS_CFUNC_DEF("createElement",    1, js_create_element),
     JS_CFUNC_DEF("createText",       1, js_create_text),
     JS_CFUNC_DEF("setText",          2, js_set_text),

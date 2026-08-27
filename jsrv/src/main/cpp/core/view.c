@@ -357,9 +357,20 @@ jsrv_status jsrv_view_produce_frame(jsrv_view* v, jsrv_frame* out) {
         v->needs_paint  = 1;
     }
 
-    if (v->needs_paint || v->dl.count == 0) {
+    if (v->needs_paint || v->dl.count == 0 || v->focus_node) {
         dl_reset(&v->dl);
-        paint_env penv = {&rt->host, v->cfg.width_px, v->cfg.height_px, 16.f};
+        /* A 1Hz blink, driven off the frame clock rather than a timer so it
+         * costs nothing when the view is idle and unfocused. */
+        int64_t now = jsrv_now_ms();
+        paint_env penv = {
+            .host           = &rt->host,
+            .viewport_w     = v->cfg.width_px,
+            .viewport_h     = v->cfg.height_px,
+            .root_font_size = 16.f,
+            .focus_node     = v->focus_node,
+            .caret_offset   = v->caret,
+            .caret_visible  = v->focus_node && ((now / 530) % 2) == 0,
+        };
         paint_tree(&v->tree, v->root, &v->dl, &penv);
         v->needs_paint = 0;
     }
@@ -380,6 +391,7 @@ int jsrv_view_needs_frame(jsrv_view* v) {
     if (!v || !v->active) return 0;
     if (v->needs_style || v->needs_layout || v->needs_paint) return 1;
     if (v->scroll.active) return 1;
+    if (v->focus_node) return 1;   /* the caret has to keep blinking */
     return v->rt->engine->has_animation_frames(v->rt->ectx);
 }
 
@@ -404,6 +416,75 @@ static void emit_event(jsrv_view* v, jsrv_node target, const char* type,
     jsrv_str empty = {NULL, 0};
     v->rt->engine->dispatch_event(v->rt->ectx, target, t, nums, 2, empty);
     v->rt->engine->pump(v->rt->ectx);
+}
+
+/* Walk up to the nearest editable: a tap usually lands on an input's text,
+ * not on the input box itself. */
+static jsrv_node editable_ancestor(jsrv_view* v, jsrv_node from) {
+    for (jsrv_node h = from; h;) {
+        node* n = node_get(&v->tree, h);
+        if (!n) break;
+        if (n->role == ROLE_INPUT) {
+            size_t tlen = 0;
+            const char* type = node_get_attr(&v->tree, h,
+                                             atom_intern_z(v->tree.atoms, "type"), &tlen);
+            /* Buttons are ROLE_INPUT too, and must not raise a keyboard. */
+            if (type && (tlen == 6 || tlen == 5 || tlen == 4)) {
+                if ((tlen == 6 && memcmp(type, "submit", 6) == 0) ||
+                    (tlen == 6 && memcmp(type, "button", 6) == 0) ||
+                    (tlen == 5 && memcmp(type, "reset", 5) == 0) ||
+                    (tlen == 4 && memcmp(type, "file", 4) == 0))
+                    return JSRV_NODE_NONE;
+            }
+            size_t tag_len = 0;
+            const char* tag = atom_str(v->tree.atoms, n->tag, &tag_len);
+            if (tag_len == 6 && memcmp(tag, "button", 6) == 0) return JSRV_NODE_NONE;
+            return h;
+        }
+        h = n->parent;
+    }
+    return JSRV_NODE_NONE;
+}
+
+static void focus_from_tap(jsrv_view* v, jsrv_node target) {
+    jsrv_node editable = editable_ancestor(v, target);
+    if (editable == v->focus_node) return;
+    if (v->focus_node) jsrv_view_clear_focus(v);
+    if (!editable) return;
+
+    node* n = node_get(&v->tree, editable);
+    if (!n) return;
+    n->pseudo_state |= PSEUDO_FOCUS;
+    v->focus_node = editable;
+    v->composing_len = 0;
+
+    size_t len = 0;
+    const char* value = node_get_attr(&v->tree, editable,
+                                      atom_intern_z(v->tree.atoms, "value"), &len);
+    v->caret = (uint32_t)len;   /* caret lands at the end, as a browser does */
+
+    jsrv_str type = {"focus", 5};
+    jsrv_str empty = {NULL, 0};
+    v->rt->engine->dispatch_event(v->rt->ectx, editable, type, NULL, 0, empty);
+    v->rt->engine->pump(v->rt->ectx);
+
+    if (v->rt->host.ime_show) {
+        size_t tlen = 0;
+        const char* itype = node_get_attr(&v->tree, editable,
+                                          atom_intern_z(v->tree.atoms, "type"), &tlen);
+        /* Mapped to Android InputType constants by the host. */
+        uint32_t kind = 0;
+        if (itype) {
+            if (tlen == 5 && memcmp(itype, "email", 5) == 0) kind = 1;
+            else if (tlen == 6 && memcmp(itype, "number", 6) == 0) kind = 2;
+            else if (tlen == 8 && memcmp(itype, "password", 8) == 0) kind = 3;
+            else if (tlen == 3 && memcmp(itype, "tel", 3) == 0) kind = 4;
+            else if (tlen == 3 && memcmp(itype, "url", 3) == 0) kind = 5;
+        }
+        jsrv_str cur = {value ? value : "", len};
+        v->rt->host.ime_show(v->rt->host.user, kind, cur, v->caret, v->caret);
+    }
+    jsrv_view_mark_dirty(v, 1, 0, 1);
 }
 
 static void set_pseudo_chain(jsrv_view* v, jsrv_node from, uint16_t bit, int on) {
@@ -504,7 +585,10 @@ int jsrv_view_dispatch_pointer(jsrv_view* v, const jsrv_pointer_event* ev) {
                 /* A click only counts if the release landed on the same
                  * element the press did. */
                 jsrv_node up_hit = hit_test(&v->tree, v->root, ev->x, ev->y, NULL, NULL);
-                if (up_hit == target && target) emit_event(v, target, "click", ev->x, ev->y);
+                if (up_hit == target && target) {
+                    emit_event(v, target, "click", ev->x, ev->y);
+                    focus_from_tap(v, target);
+                }
             }
 
             v->pointer_target    = JSRV_NODE_NONE;
@@ -595,4 +679,129 @@ jsrv_status jsrv_view_restore_state(jsrv_view* v, const uint8_t* data, size_t le
     v->rt->engine->pump(v->rt->ectx);
     jsrv_view_mark_dirty(v, 1, 1, 1);
     return JSRV_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* Text editing                                                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The focused control's text lives in its `value` attribute, which is also
+ * what JS reads and writes. Keeping one source of truth means an app that
+ * sets `input.value = ""` genuinely clears what the user sees.
+ */
+
+static jsrv_atom value_atom(jsrv_view* v) {
+    return atom_intern_z(v->tree.atoms, "value");
+}
+
+static const char* focused_value(jsrv_view* v, size_t* out_len) {
+    *out_len = 0;
+    if (!v->focus_node) return NULL;
+    return node_get_attr(&v->tree, v->focus_node, value_atom(v), out_len);
+}
+
+static void notify_input(jsrv_view* v) {
+    if (!v->focus_node) return;
+    jsrv_str type = {"input", 5};
+    jsrv_str empty = {NULL, 0};
+    v->rt->engine->dispatch_event(v->rt->ectx, v->focus_node, type, NULL, 0, empty);
+    v->rt->engine->pump(v->rt->ectx);
+    jsrv_view_mark_dirty(v, 0, 1, 1);
+}
+
+/* Replaces [start,end) of the focused value and moves the caret. */
+static void splice_value(jsrv_view* v, uint32_t start, uint32_t end,
+                         const char* insert, size_t insert_len) {
+    size_t len = 0;
+    const char* old = focused_value(v, &len);
+    const char* base = old ? old : "";
+    if (end > len) end = (uint32_t)len;
+    if (start > end) start = end;
+
+    size_t out_len = len - (end - start) + insert_len;
+    char* buf = (char*)malloc(out_len + 1);
+    if (!buf) return;
+    memcpy(buf, base, start);
+    if (insert_len) memcpy(buf + start, insert, insert_len);
+    memcpy(buf + start + insert_len, base + end, len - end);
+    buf[out_len] = '\0';
+
+    node_set_attr(&v->tree, v->focus_node, value_atom(v), buf, out_len);
+    free(buf);
+    v->caret = (uint32_t)(start + insert_len);
+}
+
+void jsrv_view_ime_commit(jsrv_view* v, jsrv_str text) {
+    if (!v || !v->focus_node) return;
+    /* A commit replaces any composing region rather than appending to it. */
+    uint32_t start = v->caret > v->composing_len ? v->caret - v->composing_len : 0;
+    splice_value(v, start, v->caret, text.ptr, text.len);
+    v->composing_len = 0;
+    notify_input(v);
+}
+
+void jsrv_view_ime_set_composing(jsrv_view* v, jsrv_str text) {
+    if (!v || !v->focus_node) return;
+    uint32_t start = v->caret > v->composing_len ? v->caret - v->composing_len : 0;
+    splice_value(v, start, v->caret, text.ptr, text.len);
+    v->composing_len = (uint32_t)text.len;
+    notify_input(v);
+}
+
+void jsrv_view_ime_delete(jsrv_view* v, int32_t before, int32_t after) {
+    if (!v || !v->focus_node) return;
+    size_t len = 0;
+    const char* value = focused_value(v, &len);
+    if (!value) return;
+
+    uint32_t start = v->caret;
+    /* Step back over whole UTF-8 sequences: deleting a byte at a time would
+     * leave a broken code point behind. */
+    for (int32_t i = 0; i < before && start > 0; i++) {
+        start--;
+        while (start > 0 && ((unsigned char)value[start] & 0xC0) == 0x80) start--;
+    }
+    uint32_t end = v->caret;
+    for (int32_t i = 0; i < after && end < len; i++) {
+        end++;
+        while (end < len && ((unsigned char)value[end] & 0xC0) == 0x80) end++;
+    }
+
+    splice_value(v, start, end, NULL, 0);
+    v->composing_len = 0;
+    notify_input(v);
+}
+
+jsrv_status jsrv_view_focused_text(jsrv_view* v, char** out, size_t* out_len) {
+    if (!v || !out || !out_len) return JSRV_ERR_INVALID_ARG;
+    *out = NULL;
+    *out_len = 0;
+    size_t len = 0;
+    const char* value = focused_value(v, &len);
+    if (!value) return JSRV_ERR_NOT_FOUND;
+
+    *out = (char*)malloc(len + 1);
+    if (!*out) return JSRV_ERR_OOM;
+    memcpy(*out, value, len);
+    (*out)[len] = '\0';
+    *out_len = len;
+    return JSRV_OK;
+}
+
+int jsrv_view_clear_focus(jsrv_view* v) {
+    if (!v || !v->focus_node) return 0;
+    node* n = node_get(&v->tree, v->focus_node);
+    if (n) n->pseudo_state &= (uint16_t)~PSEUDO_FOCUS;
+
+    jsrv_str type = {"blur", 4};
+    jsrv_str empty = {NULL, 0};
+    v->rt->engine->dispatch_event(v->rt->ectx, v->focus_node, type, NULL, 0, empty);
+    v->rt->engine->pump(v->rt->ectx);
+
+    v->focus_node    = JSRV_NODE_NONE;
+    v->composing_len = 0;
+    if (v->rt->host.ime_hide) v->rt->host.ime_hide(v->rt->host.user);
+    jsrv_view_mark_dirty(v, 1, 0, 1);
+    return 1;
 }
