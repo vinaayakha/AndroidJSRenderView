@@ -143,6 +143,10 @@ These are deliberate or unfinished, not accidental:
   graph by scanning for literal specifiers, because module resolution inside
   the engine is synchronous and must not block on I/O. `import(someVar)`
   cannot be seen.
+- **No true block formatting.** `display:block` is modelled as a column
+  flex, which is close but not identical: margins do not collapse, and
+  children of a synthesized container need flex-shrink forced off so they
+  overflow rather than squash.
 - **Single-threaded.** JS, layout and paint all run on the UI thread. That
   makes `onMeasure` honest and removes a class of commit races; moving frame
   production off-thread is a change to `JsRenderView` and nothing below it.

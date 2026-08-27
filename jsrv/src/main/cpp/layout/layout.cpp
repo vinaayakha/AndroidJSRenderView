@@ -337,6 +337,19 @@ void sync_children(node_tree* tree, node* n, YGNodeRef yg, const layout_env& env
      * enough that diffing here would cost more than it saves, and Yoga keeps
      * per-node layout caches regardless of their position. */
     YGNodeRemoveAllChildren(yg);
+
+    /*
+     * `display: block` is modelled as a column flex, which quietly drags in
+     * flex semantics its children never asked for. The damaging one is
+     * flex-shrink: Yoga's web defaults set it to 1, so a block taller than
+     * its parent gets compressed instead of overflowing, and a page that
+     * should scroll renders as a stack of squashed bars.
+     *
+     * flex-shrink only means anything for real flex items, so children of a
+     * synthesized container get 0 unless the page set it itself.
+     */
+    bool synthesized_flex = n->computed.display != DISPLAY_FLEX;
+
     size_t index = 0;
     for (jsrv_node c = n->first_child; c;) {
         node* cn = node_get(tree, c);
@@ -344,7 +357,12 @@ void sync_children(node_tree* tree, node* n, YGNodeRef yg, const layout_env& env
         jsrv_node next = cn->next_sibling;
         if (cn->kind == NODE_ELEMENT && cn->computed.display != DISPLAY_CONTENTS) {
             YGNodeRef cy = build(tree, c, env);
-            if (cy) YGNodeInsertChild(yg, cy, index++);
+            if (cy) {
+                cn = node_get(tree, c);
+                if (cn && synthesized_flex && !cn->computed.has_flex_shrink)
+                    YGNodeStyleSetFlexShrink(cy, 0.f);
+                YGNodeInsertChild(yg, cy, index++);
+            }
         }
         c = next;
     }
@@ -421,9 +439,12 @@ void commit(node_tree* tree, jsrv_node handle) {
         if (cn->kind == NODE_ELEMENT) {
             commit(tree, c);
             cn = node_get(tree, c);
-            if (cn) {
-                float r = cn->x + cn->w;
-                float b = cn->y + cn->h;
+            if (cn && cn->yg) {
+                auto cyg = (YGNodeRef)cn->yg;
+                /* Include the child's bottom/right margin: without it the
+                 * last element's margin is unscrollable dead space. */
+                float r = cn->x + cn->w + YGNodeLayoutGetMargin(cyg, YGEdgeRight);
+                float b = cn->y + cn->h + YGNodeLayoutGetMargin(cyg, YGEdgeBottom);
                 if (r > content_w) content_w = r;
                 if (b > content_h) content_h = b;
             }
@@ -437,6 +458,12 @@ void commit(node_tree* tree, jsrv_node handle) {
         auto* para = (text_paragraph*)n->paragraph;
         if (para->width  > content_w) content_w = para->width;
         if (para->height > content_h) content_h = para->height;
+    }
+    /* Padding on the scroll port itself is part of the scrollable extent. */
+    if (n->yg) {
+        auto yg = (YGNodeRef)n->yg;
+        content_w += YGNodeLayoutGetPadding(yg, YGEdgeRight);
+        content_h += YGNodeLayoutGetPadding(yg, YGEdgeBottom);
     }
     n->content_w = content_w;
     n->content_h = content_h;

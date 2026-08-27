@@ -139,6 +139,9 @@ int loader_deliver(jsrv_runtime*, uint64_t req_id, int32_t status,
                    const uint8_t* body, size_t len, const char* error);
 void loader_reset(jsrv_runtime*);
 
+/** Drop the JS context and build a fresh one. See jsrv_view_prepare_navigation. */
+jsrv_status jsrv_runtime_reset_js(jsrv_runtime*);
+
 /* Hit testing lives in hittest.c; both input and the JS
  * `document.elementFromPoint` path use it. */
 /** Kick off loads for any <img> that has a src and no request yet. */

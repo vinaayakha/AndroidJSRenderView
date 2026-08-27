@@ -7,7 +7,7 @@
         android:allowBackup="false"
         android:label="jsrv demo"
         android:supportsRtl="true"
-        android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
+        android:theme="@style/Theme.JsrvDemo">
 
         <activity
             android:name=".MainActivity"

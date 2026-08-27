@@ -90,6 +90,10 @@ open class JsRenderView @JvmOverloads constructor(
     private var imeInputType: Int? = null
     private var storagePrefs: android.content.SharedPreferences? = null
 
+    /** Document history. JS-side routing has its own stack inside a document. */
+    private val historyStack = ArrayList<String>()
+    private var historyIndex = -1
+
     /** Route handed to the SPA on load, and settable at any time. */
     var open: String = "/"
         set(value) {
@@ -134,23 +138,90 @@ open class JsRenderView @JvmOverloads constructor(
     // ---------------------------------------------------------------- API
 
     /** Load an SPA entry point. Fetch, parse and evaluation are asynchronous. */
-    fun load(url: String) {
-        pendingSrc = null
+    @JvmOverloads
+    fun load(url: String, addToHistory: Boolean = true) {
         if (handle == 0L) return
-        loadedOrigin = originOf(url)
-        storagePrefs = null
+        if (addToHistory) pushHistory(url)
+        navigateTo(url)
+    }
+
+    private fun navigateTo(url: String) {
+        pendingSrc = null
+        // A document is replaced, never merged: without this the previous
+        // page's nodes stay in the tree and a reload stacks a second copy
+        // of the UI on top of the first.
+        beginNavigation(originOf(url))
         val status = nLoadUrl(handle, url)
         if (status != 0) onScriptError("load failed with status $status", null)
     }
 
     /** Load from an in-memory document; `baseUrl` resolves relative references. */
-    fun loadHtml(html: String, baseUrl: String = "about:blank") {
+    @JvmOverloads
+    fun loadHtml(html: String, baseUrl: String = "about:blank",
+                 addToHistory: Boolean = true) {
         pendingSrc = null
         if (handle == 0L) return
-        loadedOrigin = originOf(baseUrl)
-        storagePrefs = null
+        if (addToHistory) pushHistory(baseUrl)
+        beginNavigation(originOf(baseUrl))
         nLoadHtml(handle, html, baseUrl)
     }
+
+    private fun beginNavigation(origin: String?) {
+        inFlight.values.forEach { it.cancel() }
+        inFlight.clear()
+        images.clear()
+        imeInputType = null
+        loadedOrigin = origin
+        storagePrefs = null
+
+        nPrepareNavigation(handle)
+        // The runtime layer lived in the JS context that was just discarded.
+        installRuntimeLayer()
+    }
+
+    // --------------------------------------------------- Document history
+
+    /** URLs this view has loaded, oldest first. */
+    val history: List<String> get() = historyStack.toList()
+
+    val canGoBack: Boolean get() = historyIndex > 0
+    val canGoForward: Boolean get() = historyIndex in 0 until historyStack.size - 1
+
+    /** Current document URL, or null before the first load. */
+    val currentUrl: String? get() = historyStack.getOrNull(historyIndex)
+
+    private fun pushHistory(url: String) {
+        // A new navigation truncates anything ahead, same as a browser.
+        while (historyStack.size > historyIndex + 1) historyStack.removeAt(historyStack.size - 1)
+        historyStack.add(url)
+        historyIndex = historyStack.size - 1
+    }
+
+    /** Returns false if there was nothing to go back to. */
+    fun goBack(): Boolean {
+        if (!canGoBack) return false
+        historyIndex--
+        navigateTo(historyStack[historyIndex])
+        return true
+    }
+
+    fun goForward(): Boolean {
+        if (!canGoForward) return false
+        historyIndex++
+        navigateTo(historyStack[historyIndex])
+        return true
+    }
+
+    /** Re-fetch the current document from scratch. */
+    fun reload() {
+        currentUrl?.let { navigateTo(it) }
+    }
+
+    /**
+     * Back-press handling in the order a browser would: the page's own
+     * router first, then this view's document history.
+     */
+    fun goBackOrRoute(): Boolean = dispatchBackPressed() || goBack()
 
     /** scheme://host[:port] of the document currently loaded, if any. */
     val documentOrigin: String? get() = loadedOrigin
@@ -206,7 +277,7 @@ open class JsRenderView @JvmOverloads constructor(
 
     protected open fun onPageLoaded() {}
 
-    /** Returns true if the SPA's router consumed the back press. */
+    /** Returns true if the SPA's own router consumed the back press. */
     fun dispatchBackPressed(): Boolean = handle != 0L && nBack(handle)
 
     // ------------------------------------------------------- View lifecycle
@@ -899,6 +970,7 @@ open class JsRenderView @JvmOverloads constructor(
     private external fun nCreate(density: Float, fontScale: Float, dark: Boolean,
                                  rtl: Boolean, route: String): Long
     private external fun nDestroy(handle: Long)
+    private external fun nPrepareNavigation(handle: Long): Int
     private external fun nLoadUrl(handle: Long, url: String): Int
     private external fun nLoadHtml(handle: Long, html: String, base: String): Int
     private external fun nOpen(handle: Long, route: String): Int

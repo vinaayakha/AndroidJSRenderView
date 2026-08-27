@@ -5,6 +5,8 @@ coreKtx = "1.17.0"
 appcompat = "1.7.1"
 recyclerview = "1.4.0"
 lifecycle = "2.9.4"
+material = "1.13.0"
+activity = "1.11.0"
 okhttp = "4.12.0"
 junit = "4.13.2"
 androidxTestJunit = "1.3.0"
@@ -16,6 +18,8 @@ androidx-appcompat    = { group = "androidx.appcompat",      name = "appcompat",
 androidx-recyclerview = { group = "androidx.recyclerview",   name = "recyclerview",          version.ref = "recyclerview" }
 androidx-lifecycle-runtime = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycle" }
 okhttp                = { group = "com.squareup.okhttp3",    name = "okhttp",                version.ref = "okhttp" }
+material              = { group = "com.google.android.material", name = "material",         version.ref = "material" }
+androidx-activity     = { group = "androidx.activity",       name = "activity-ktx",          version.ref = "activity" }
 junit                 = { group = "junit",                   name = "junit",                 version.ref = "junit" }
 androidx-test-junit   = { group = "androidx.test.ext",       name = "junit",                 version.ref = "androidxTestJunit" }
 androidx-espresso     = { group = "androidx.test.espresso",  name = "espresso-core",         version.ref = "espresso" }

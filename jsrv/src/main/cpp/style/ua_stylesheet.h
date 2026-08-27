@@ -11,7 +11,9 @@
 #define JSRV_UA_STYLESHEET_H_
 
 static const char kUaStylesheet[] =
-    "html{display:block}"
+    /* The root is the page's scroll port. Without this a document taller
+     * than the view is simply clipped and the rest is unreachable. */
+    "html{display:block;overflow-y:auto}"
     "body{display:block;margin:8px}"
     "div,p,h1,h2,h3,h4,h5,h6,ul,ol,li,dl,dt,dd,section,article,header,footer,"
     "nav,aside,main,figure,figcaption,form,fieldset,blockquote,pre,hr,table,"

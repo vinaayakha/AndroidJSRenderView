@@ -110,6 +110,13 @@ JNIEXPORT jstring JNICALL JNI_FN(nVersion)(JNIEnv* env, jclass cls) {
 /* Loading and routing                                                 */
 /* ------------------------------------------------------------------ */
 
+JNIEXPORT jint JNICALL JNI_FN(nPrepareNavigation)(JNIEnv* env, jobject thiz,
+                                                  jlong handle) {
+    jsrv_peer* p = peer_of(handle);
+    if (!p) return JSRV_ERR_BAD_STATE;
+    return (jint)jsrv_view_prepare_navigation(p->view);
+}
+
 JNIEXPORT jint JNICALL JNI_FN(nLoadUrl)(JNIEnv* env, jobject thiz, jlong handle,
                                         jstring url) {
     jsrv_peer* p = peer_of(handle);

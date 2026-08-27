@@ -1079,7 +1079,10 @@ void css_apply_decl(computed_style* s, const css_decl* d) {
         case CSS_PROP_TEXT_DECORATION: s->text_decoration = (uint8_t)d->v.keyword; break;
 
         case CSS_PROP_FLEX_GROW:       s->flex_grow       = d->v.number; break;
-        case CSS_PROP_FLEX_SHRINK:     s->flex_shrink     = d->v.number; break;
+        case CSS_PROP_FLEX_SHRINK:
+            s->flex_shrink     = d->v.number;
+            s->has_flex_shrink = 1;
+            break;
         case CSS_PROP_OPACITY:         s->opacity         = d->v.number; break;
         case CSS_PROP_ASPECT_RATIO:    s->aspect_ratio    = d->v.number; break;
         case CSS_PROP_FONT_WEIGHT:     s->font_weight     = (int16_t)d->v.number; break;

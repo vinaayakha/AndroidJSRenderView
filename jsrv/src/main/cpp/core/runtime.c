@@ -103,6 +103,32 @@ void jsrv_runtime_destroy(jsrv_runtime* rt) {
     free(rt);
 }
 
+/**
+ * Replace the JS context with a fresh one.
+ *
+ * Cheaper and far more reliable than trying to unwind a running app: a
+ * React root, its effects, its timers and its listeners have no teardown
+ * path we can drive from outside, and anything left behind would keep
+ * mutating a tree the next document now owns.
+ */
+jsrv_status jsrv_runtime_reset_js(jsrv_runtime* rt) {
+    if (!rt || rt->destroying) return JSRV_ERR_BAD_STATE;
+
+    if (rt->ectx) rt->engine->destroy(rt->ectx);
+    rt->ectx = rt->engine->create(&rt->host);
+    if (!rt->ectx) return JSRV_ERR_OOM;
+
+    rt->engine->set_module_source_fn(rt->ectx, runtime_module_source, rt);
+    if (rt->engine->install_bindings(rt->ectx, rt) != JSRV_OK) return JSRV_ERR_OOM;
+
+    /* The module graph belongs to the old document; a reload must re-fetch
+     * rather than serve whatever the previous page happened to pull in. */
+    loader_reset(rt);
+    module_registry_free(&rt->modules);
+    module_registry_init(&rt->modules);
+    return JSRV_OK;
+}
+
 /* ------------------------------------------------------------------ */
 /* Pumping                                                             */
 /* ------------------------------------------------------------------ */

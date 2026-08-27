@@ -16,6 +16,30 @@ static void on_node_destroy(node_tree* t, jsrv_node h, void* user) {
     layout_release(t, h);
 }
 
+/*
+ * The empty document every load starts from: the UA stylesheet and a root
+ * the runtime layer will replace with its own <html> on boot.
+ */
+static void build_empty_document(jsrv_view* v) {
+    style_engine_add_sheet(&v->styles,
+                           css_stylesheet_parse(kUaStylesheet,
+                                                sizeof(kUaStylesheet) - 1,
+                                                v->rt->atoms));
+
+    v->document = node_create(&v->tree, NODE_DOCUMENT,
+                              atom_intern_z(v->rt->atoms, "#document"));
+    v->root = node_create(&v->tree, NODE_ELEMENT,
+                          atom_intern_z(v->rt->atoms, "body"));
+    node_append_child(&v->tree, v->document, v->root);
+    v->tree.root = v->root;
+
+    node* body = node_get(&v->tree, v->root);
+    if (body) {
+        body->computed.width  = (css_len){100.f, CSS_UNIT_PERCENT};
+        body->computed.height = (css_len){100.f, CSS_UNIT_PERCENT};
+    }
+}
+
 static char* dup_str(jsrv_str s, const char* fallback) {
     if (!s.ptr || !s.len) return fallback ? strdup(fallback) : NULL;
     char* out = (char*)malloc(s.len + 1);
@@ -121,6 +145,44 @@ void jsrv_view_mark_dirty(jsrv_view* v, int style, int layout, int paint) {
 /* ------------------------------------------------------------------ */
 /* Loading                                                             */
 /* ------------------------------------------------------------------ */
+
+jsrv_status jsrv_view_prepare_navigation(jsrv_view* v) {
+    if (!v) return JSRV_ERR_INVALID_ARG;
+
+    /* JS goes first: it holds handles into the tree, and letting it run one
+     * more turn against half-freed nodes is how this kind of teardown bites. */
+    jsrv_status st = jsrv_runtime_reset_js(v->rt);
+    if (st != JSRV_OK) return st;
+
+    node_tree_free(&v->tree);
+    if (!node_tree_init(&v->tree, v->rt->atoms)) return JSRV_ERR_OOM;
+    v->tree.on_destroy = on_node_destroy;
+
+    style_engine_clear_sheets(&v->styles);
+    dl_reset(&v->dl);
+    arena_reset(&v->para_arena);
+    build_empty_document(v);
+
+    free(v->body_html);
+    v->body_html     = NULL;
+    v->body_html_len = 0;
+    free(v->inline_js);
+    v->inline_js     = NULL;
+    v->inline_js_len = 0;
+
+    v->focus_node    = JSRV_NODE_NONE;
+    v->caret         = 0;
+    v->composing_len = 0;
+    v->pointer_target = JSRV_NODE_NONE;
+    v->hover_target   = JSRV_NODE_NONE;
+    v->scroll.active  = 0;
+    v->scroll.node    = JSRV_NODE_NONE;
+    v->loaded         = 0;
+
+    if (v->rt->host.ime_hide) v->rt->host.ime_hide(v->rt->host.user);
+    jsrv_view_mark_dirty(v, 1, 1, 1);
+    return JSRV_OK;
+}
 
 jsrv_status jsrv_view_load_url(jsrv_view* v, jsrv_str url) {
     if (!v || !url.ptr || !url.len) return JSRV_ERR_INVALID_ARG;

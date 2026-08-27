@@ -390,6 +390,19 @@ JSRV_API jsrv_status jsrv_view_load_url(jsrv_view*, jsrv_str url);
 /** Load from an in-memory HTML document with `base_url` for relative refs. */
 JSRV_API jsrv_status jsrv_view_load_html(jsrv_view*, jsrv_str html, jsrv_str base_url);
 
+/**
+ * Tear down the current document before loading another.
+ *
+ * Discards the node tree, the author stylesheets, the fetched module graph
+ * and the entire JS context. Navigation in a browser does not merge the new
+ * page into the old one, and skipping this shows up immediately as a reload
+ * that stacks a second copy of the UI on top of the first.
+ *
+ * The host must re-evaluate the runtime layer afterwards, because the JS
+ * context it was installed into no longer exists.
+ */
+JSRV_API jsrv_status jsrv_view_prepare_navigation(jsrv_view*);
+
 /** Change the active route without reloading (the `open=` setter). */
 JSRV_API jsrv_status jsrv_view_open(jsrv_view*, jsrv_str route);
 

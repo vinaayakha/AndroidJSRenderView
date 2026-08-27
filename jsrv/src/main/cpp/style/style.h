@@ -166,6 +166,10 @@ typedef struct computed_style {
     uint8_t   visibility_hidden;
     uint8_t   pointer_events_none;
     uint8_t   has_z_index;
+    /* Distinguishes an authored `flex-shrink` from the initial value, so
+     * block children can be stopped from shrinking without overriding a
+     * value the page actually asked for. */
+    uint8_t   has_flex_shrink;
     uint8_t   text_decoration;        /* bit0 underline, bit1 strike  */
 } computed_style;
 
