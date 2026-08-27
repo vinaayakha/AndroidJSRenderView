@@ -7,6 +7,10 @@
 
 #include "core/strpool.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* ------------------------------------------------------------------ */
 /* Lengths                                                             */
 /* ------------------------------------------------------------------ */
@@ -180,4 +184,8 @@ typedef struct css_resolve_ctx {
 
 float css_len_resolve(css_len len, const css_resolve_ctx* ctx, float fallback);
 
+
+#ifdef __cplusplus
+}  /* extern "C" */
+#endif
 #endif

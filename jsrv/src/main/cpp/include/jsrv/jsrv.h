@@ -225,6 +225,16 @@ typedef struct jsrv_host {
  */
 typedef struct jsrv_engine_ctx jsrv_engine_ctx;
 
+/**
+ * Resolve+fetch a module's source. QuickJS (like every JS engine) resolves
+ * modules synchronously, so the loader pre-fetches the whole graph into a
+ * registry before evaluation and this callback only ever serves from it.
+ * Returns 1 on hit, 0 if the specifier is unknown.
+ */
+typedef int (*jsrv_module_source_fn)(void* user, jsrv_str specifier,
+                                     jsrv_str referrer, jsrv_str* out_source,
+                                     jsrv_str* out_resolved_url);
+
 typedef struct jsrv_engine {
     size_t      struct_size;
     const char* name;                 /* "quickjs-ng", "hermes", "v8" */
@@ -244,6 +254,39 @@ typedef struct jsrv_engine {
     /** Call a registered global hook, args as JSON. */
     jsrv_status (*call_hook)(jsrv_engine_ctx*, jsrv_str name, jsrv_str args_json,
                              char** out_result_json, char** out_err);
+
+    /**
+     * Install this engine's DOM and platform bindings against a runtime.
+     * Deliberately engine-specific: routing every createElement through a
+     * JSON envelope to keep the seam pure would cost more than the seam is
+     * worth. A new backend ships its own bindings file against the same
+     * internal C API.
+     */
+    jsrv_status (*install_bindings)(jsrv_engine_ctx*, jsrv_runtime*);
+
+    void (*set_module_source_fn)(jsrv_engine_ctx*, jsrv_module_source_fn, void* user);
+
+    /** Invoke the JS-side event entry point. Fast path, no JSON for coords. */
+    void (*dispatch_event)(jsrv_engine_ctx*, uint32_t node_id, jsrv_str type,
+                           const float* numbers, uint32_t number_count,
+                           jsrv_str detail_json);
+
+    /**
+     * Timers and animation frames live behind the engine because their
+     * payload is a JS function; the runtime only drives the clock.
+     * run_timers returns ms until the next due timer, or -1 if none.
+     */
+    int64_t (*run_timers)(jsrv_engine_ctx*, int64_t now_ms);
+    void    (*run_animation_frames)(jsrv_engine_ctx*, double timestamp_ms);
+    int     (*has_animation_frames)(jsrv_engine_ctx*);
+
+    /** Settle a pending native module call's promise. */
+    void (*settle_call)(jsrv_engine_ctx*, uint64_t call_id, jsrv_str result_json,
+                        const char* error_or_null);
+    /** Settle a pending fetch()/loader HTTP request. */
+    void (*settle_http)(jsrv_engine_ctx*, uint64_t req_id, int32_t status,
+                        const char* headers, const uint8_t* body, size_t body_len,
+                        const char* error_or_null);
 
     void (*free_str)(jsrv_engine_ctx*, char*);
     void (*gc)(jsrv_engine_ctx*);

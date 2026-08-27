@@ -4,6 +4,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef enum css_token_type {
     CSS_TOK_EOF = 0,
     CSS_TOK_IDENT,
@@ -48,4 +52,8 @@ void css_lexer_peek(css_lexer*, css_token* out);
 /** Next non-whitespace token. */
 void css_lexer_next_skip_ws(css_lexer*, css_token* out);
 
+
+#ifdef __cplusplus
+}  /* extern "C" */
+#endif
 #endif

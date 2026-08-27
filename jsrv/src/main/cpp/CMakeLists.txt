@@ -64,11 +64,13 @@ add_library(jsrv SHARED
     style/css_lexer.c
     style/css_parser.c
     style/style_apply.c
+    style/style_resolve.c
     style/color.c
     layout/layout.cpp
     layout/text_layout.c
     paint/paint.c
     net/loader.c
+    net/loader_run.c
     engine/quickjs/qjs_engine.c
     engine/quickjs/qjs_bindings.c
     engine/quickjs/qjs_dom.c

@@ -14,6 +14,10 @@
 #include "core/strpool.h"
 #include "jsrv/jsrv.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct display_list {
     uint32_t* cmds;
     uint32_t  count;
@@ -57,4 +61,8 @@ void dl_place_native_view(display_list*, uint32_t view_id, jsrv_rect frame);
 /* text flags */
 enum { DL_TEXT_UNDERLINE = 1u << 0, DL_TEXT_STRIKE = 1u << 1 };
 
+
+#ifdef __cplusplus
+}  /* extern "C" */
+#endif
 #endif

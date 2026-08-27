@@ -15,6 +15,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* ------------------------------------------------------------------ */
 
 typedef uint32_t jsrv_atom;
@@ -47,4 +51,8 @@ void     bytepool_reset(bytepool*);
 /** Appends and returns the offset, or UINT32_MAX on OOM. */
 uint32_t bytepool_put(bytepool*, const void* src, size_t len);
 
+
+#ifdef __cplusplus
+}  /* extern "C" */
+#endif
 #endif

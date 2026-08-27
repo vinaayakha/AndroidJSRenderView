@@ -1,0 +1,609 @@
+package dev.jsrv
+
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Parcelable
+import android.util.AttributeSet
+import android.util.Log
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+
+/**
+ * A View that runs a JavaScript single-page app and paints it natively.
+ *
+ * ```
+ * <dev.jsrv.JsRenderView
+ *     android:layout_width="match_parent"
+ *     android:layout_height="match_parent"
+ *     app:src="https://myDomain.tld/index.html"
+ *     app:open="/settings" />
+ * ```
+ *
+ * Threading: the JS runtime, layout and paint all run on the UI thread.
+ * That is deliberate for v1 — it makes `onMeasure` honest (it can ask the
+ * real layout engine for a size) and removes a whole class of commit-race
+ * bugs. Frame production is a single call, so moving it to its own thread
+ * later is a change to this class and nothing below it.
+ *
+ * Subclass hooks: [onScriptError], [onPageLoaded], [registerNativeView].
+ */
+open class JsRenderView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0,
+) : ViewGroup(context, attrs, defStyleAttr), DefaultLifecycleObserver {
+
+    private var handle: Long = 0L
+    private val renderer = DisplayListRenderer()
+    private val fonts: FontRegistry
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val frameMeta = LongArray(3)
+    private val measureOut = FloatArray(2)
+
+    private val modules = HashMap<String, NativeModule>()
+    private val nativeViewFactories = HashMap<String, (Context) -> View>()
+    private val nativeViews = HashMap<Int, View>()
+    private var nextNativeViewId = 1
+
+    private val inFlight = ConcurrentHashMap<Long, Call>()
+    private val ioExecutor = Executors.newCachedThreadPool()
+
+    private var pendingSrc: String? = null
+    private var pumpScheduled = false
+
+    /** Route handed to the SPA on load, and settable at any time. */
+    var open: String = "/"
+        set(value) {
+            field = value
+            if (handle != 0L) nOpen(handle, value)
+        }
+
+    private val http: OkHttpClient by lazy { createHttpClient() }
+
+    init {
+        // ViewGroup skips onDraw unless it believes it has something to paint.
+        setWillNotDraw(false)
+        val density = resources.displayMetrics.density
+        fonts = FontRegistry(density)
+
+        var srcAttr: String? = null
+        var openAttr = "/"
+        if (attrs != null) {
+            val ta = context.obtainStyledAttributes(attrs, R.styleable.JsRenderView)
+            try {
+                srcAttr = ta.getString(R.styleable.JsRenderView_src)
+                openAttr = ta.getString(R.styleable.JsRenderView_open) ?: "/"
+            } finally {
+                ta.recycle()
+            }
+        }
+        open = openAttr
+
+        val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val rtl = resources.configuration.layoutDirection == LAYOUT_DIRECTION_RTL
+
+        handle = nCreate(density, resources.configuration.fontScale, dark, rtl, openAttr)
+        if (handle == 0L) {
+            Log.e(TAG, "failed to create native runtime")
+        } else {
+            installRuntimeLayer()
+            pendingSrc = srcAttr
+        }
+    }
+
+    // ---------------------------------------------------------------- API
+
+    /** Load an SPA entry point. Fetch, parse and evaluation are asynchronous. */
+    fun load(url: String) {
+        pendingSrc = null
+        if (handle == 0L) return
+        val status = nLoadUrl(handle, url)
+        if (status != 0) onScriptError("load failed with status $status", null)
+    }
+
+    /** Load from an in-memory document; `baseUrl` resolves relative references. */
+    fun loadHtml(html: String, baseUrl: String = "about:blank") {
+        pendingSrc = null
+        if (handle == 0L) return
+        nLoadHtml(handle, html, baseUrl)
+    }
+
+    /** Expose a host capability to JS as `Native.<module.name>`. */
+    fun registerModule(module: NativeModule) {
+        modules[module.name] = module
+    }
+
+    /** Let JS place a real Android View with `<native-view type="...">`. */
+    fun registerNativeView(type: String, factory: (Context) -> View) {
+        nativeViewFactories[type] = factory
+    }
+
+    /** Push an event into JS; the app receives it via its own event API. */
+    fun emit(name: String, payload: JSONObject = JSONObject()) {
+        if (handle != 0L) nEmit(handle, name, payload.toString())
+    }
+
+    /** Override to surface script failures; the default logs them. */
+    protected open fun onScriptError(message: String, stack: String?) {
+        Log.e(TAG, message + (stack?.let { "\n$it" } ?: ""))
+    }
+
+    protected open fun onPageLoaded() {}
+
+    /** Returns true if the SPA's router consumed the back press. */
+    fun dispatchBackPressed(): Boolean = handle != 0L && nBack(handle)
+
+    // ------------------------------------------------------- View lifecycle
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (handle == 0L) return
+        nSetActive(handle, true)
+        pendingSrc?.let { pendingSrc = null; load(it) }
+        scheduleFrame()
+    }
+
+    override fun onDetachedFromWindow() {
+        // Stop burning frames for a view nobody can see. State is kept so a
+        // RecyclerView rebind resumes instead of reloading.
+        if (handle != 0L) nSetActive(handle, false)
+        mainHandler.removeCallbacksAndMessages(null)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (handle == 0L) return
+        val visible = visibility == VISIBLE
+        nSetActive(handle, visible)
+        if (visible) scheduleFrame()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (handle == 0L) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            return
+        }
+
+        val wMode = MeasureSpec.getMode(widthMeasureSpec)
+        val hMode = MeasureSpec.getMode(heightMeasureSpec)
+        val wSize = MeasureSpec.getSize(widthMeasureSpec)
+        val hSize = MeasureSpec.getSize(heightMeasureSpec)
+
+        val density = resources.displayMetrics.density
+        val exactW = wMode == MeasureSpec.EXACTLY
+        val exactH = hMode == MeasureSpec.EXACTLY
+
+        if (exactW && exactH) {
+            nResize(handle, wSize / density, hSize / density)
+            setMeasuredDimension(wSize, hSize)
+            return
+        }
+
+        // wrap_content: ask the real layout engine what the content wants.
+        val maxW = if (wMode == MeasureSpec.UNSPECIFIED) 0f else wSize / density
+        val maxH = if (hMode == MeasureSpec.UNSPECIFIED) 0f else hSize / density
+        nMeasure(handle, maxW, maxH, measureOut)
+
+        val w = if (exactW) wSize else
+            resolveSize((measureOut[0] * density).toInt(), widthMeasureSpec)
+        val h = if (exactH) hSize else
+            resolveSize((measureOut[1] * density).toInt(), heightMeasureSpec)
+
+        nResize(handle, w / density, h / density)
+        setMeasuredDimension(w, h)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        // Children here are only host views the JS tree asked for; their
+        // frames come from the display list, not from this pass.
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            val lp = child.layoutParams as? NativeViewLayoutParams ?: continue
+            child.layout(lp.frameLeft, lp.frameTop, lp.frameRight, lp.frameBottom)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (handle == 0L) return
+        val dark = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        nSetDarkMode(handle, dark)
+        fonts.setDensity(resources.displayMetrics.density)
+        scheduleFrame()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (handle == 0L) return
+
+        val density = resources.displayMetrics.density
+        val buffers = nProduceFrame(handle, frameMeta) ?: return
+        val cmdWords = frameMeta[0].toInt()
+
+        val save = canvas.save()
+        // Native works in CSS pixels; one scale here keeps every coordinate
+        // in the display list density-independent.
+        canvas.scale(density, density)
+        renderer.replay(
+            canvas,
+            buffers.getOrNull(0) as? ByteBuffer,
+            cmdWords,
+            buffers.getOrNull(1) as? ByteBuffer,
+            fonts,
+        )
+        canvas.restoreToCount(save)
+
+        applyPlacedViews(density)
+
+        if (nNeedsFrame(handle)) postInvalidateOnAnimation()
+    }
+
+    // ------------------------------------------------------------- Input
+
+    @Suppress("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (handle == 0L) return false
+        val density = resources.displayMetrics.density
+
+        val action = when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> 0
+            MotionEvent.ACTION_MOVE -> 1
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> 2
+            MotionEvent.ACTION_CANCEL -> 3
+            else -> return false
+        }
+
+        val consumed = nPointer(
+            handle, event.getPointerId(0), action,
+            event.x / density, event.y / density, event.eventTime,
+        )
+        // Claim the gesture on DOWN when JS hit something, otherwise a parent
+        // scroll container steals every subsequent move.
+        if (action == 0 && consumed) parent?.requestDisallowInterceptTouchEvent(true)
+        if (action == 2 || action == 3) parent?.requestDisallowInterceptTouchEvent(false)
+
+        scheduleFrame()
+        return consumed || action == 0
+    }
+
+    // ------------------------------------------------------- State saving
+
+    override fun onSaveInstanceState(): Parcelable {
+        val bundle = Bundle()
+        bundle.putParcelable(KEY_SUPER, super.onSaveInstanceState())
+        if (handle != 0L) nSaveState(handle)?.let { bundle.putByteArray(KEY_JS, it) }
+        bundle.putString(KEY_OPEN, open)
+        return bundle
+    }
+
+    override fun onRestoreInstanceState(state: Parcelable?) {
+        if (state !is Bundle) { super.onRestoreInstanceState(state); return }
+        @Suppress("DEPRECATION")
+        super.onRestoreInstanceState(
+            if (Build.VERSION.SDK_INT >= 33)
+                state.getParcelable(KEY_SUPER, Parcelable::class.java)
+            else state.getParcelable(KEY_SUPER)
+        )
+        state.getString(KEY_OPEN)?.let { open = it }
+        if (handle != 0L) state.getByteArray(KEY_JS)?.let { nRestoreState(handle, it) }
+    }
+
+    // --------------------------------------------------- Lifecycle owner
+
+    override fun onPause(owner: LifecycleOwner) {
+        if (handle != 0L) nSetActive(handle, false)
+    }
+
+    override fun onResume(owner: LifecycleOwner) {
+        if (handle != 0L) {
+            nSetActive(handle, true)
+            scheduleFrame()
+        }
+    }
+
+    override fun onDestroy(owner: LifecycleOwner) = release()
+
+    /** Frees the native runtime. Safe to call twice. */
+    fun release() {
+        if (handle == 0L) return
+        inFlight.values.forEach { it.cancel() }
+        inFlight.clear()
+        val h = handle
+        handle = 0L
+        nDestroy(h)
+    }
+
+    // ------------------------------------------------------- Frame pump
+
+    private fun scheduleFrame() {
+        if (handle == 0L || pumpScheduled) return
+        pumpScheduled = true
+        mainHandler.post {
+            pumpScheduled = false
+            if (handle == 0L) return@post
+            val nextDelay = nPump(handle)
+            if (nNeedsFrame(handle)) invalidate()
+            // A pending timer needs a wake-up even if nothing is animating.
+            if (nextDelay >= 0) {
+                mainHandler.postDelayed({ scheduleFrame() }, nextDelay.coerceAtLeast(1))
+            }
+        }
+    }
+
+    private fun applyPlacedViews(density: Float) {
+        if (renderer.placedViews.isEmpty() && childCount == 0) return
+        var needsLayout = false
+        for (placed in renderer.placedViews) {
+            val child = nativeViews[placed.viewId] ?: continue
+            val lp = child.layoutParams as? NativeViewLayoutParams ?: continue
+            val l = (placed.left * density).toInt()
+            val t = (placed.top * density).toInt()
+            val r = (placed.right * density).toInt()
+            val b = (placed.bottom * density).toInt()
+            if (lp.frameLeft != l || lp.frameTop != t ||
+                lp.frameRight != r || lp.frameBottom != b) {
+                lp.frameLeft = l; lp.frameTop = t
+                lp.frameRight = r; lp.frameBottom = b
+                child.measure(
+                    MeasureSpec.makeMeasureSpec(r - l, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(b - t, MeasureSpec.EXACTLY),
+                )
+                needsLayout = true
+            }
+        }
+        if (needsLayout) requestLayout()
+    }
+
+    private class NativeViewLayoutParams : LayoutParams(WRAP_CONTENT, WRAP_CONTENT) {
+        var frameLeft = 0
+        var frameTop = 0
+        var frameRight = 0
+        var frameBottom = 0
+    }
+
+    // ------------------------------------------------ Native callbacks
+    // Everything below is invoked from C. Names and signatures must match
+    // android_host.c; changing one without the other fails at runtime, not
+    // at compile time.
+
+    @Suppress("unused")
+    private fun nativeInvalidate() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            invalidate()
+            scheduleFrame()
+        } else {
+            postInvalidate()
+        }
+    }
+
+    @Suppress("unused")
+    private fun nativeHttpRequest(reqId: Long, url: String, method: String, body: ByteArray?) {
+        val request = try {
+            Request.Builder()
+                .url(url)
+                .method(method, body?.toRequestBody())
+                .build()
+        } catch (e: Exception) {
+            deliverHttp(reqId, 0, null, e.message ?: "bad url")
+            return
+        }
+
+        val call = http.newCall(request)
+        inFlight[reqId] = call
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                inFlight.remove(reqId)
+                deliverHttp(reqId, 0, null, e.message ?: "network error")
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                inFlight.remove(reqId)
+                response.use {
+                    val bytes = runCatching { it.body?.bytes() }.getOrNull()
+                    deliverHttp(reqId, it.code, bytes, null)
+                }
+            }
+        })
+    }
+
+    private fun deliverHttp(reqId: Long, status: Int, body: ByteArray?, error: String?) {
+        // The runtime is single-threaded; delivery has to hop back to it.
+        mainHandler.post {
+            if (handle == 0L) return@post
+            nDeliverHttp(handle, reqId, status, body, error)
+            invalidate()
+            scheduleFrame()
+        }
+    }
+
+    @Suppress("unused")
+    private fun nativeHttpCancel(reqId: Long) {
+        inFlight.remove(reqId)?.cancel()
+    }
+
+    @Suppress("unused")
+    private fun nativeResolveFont(family: String, sizePx: Float, weight: Int,
+                                  italic: Boolean): Int =
+        fonts.resolve(family, sizePx, weight, italic)
+
+    @Suppress("unused")
+    private fun nativeMeasureText(fontId: Int, text: String, out: FloatArray) {
+        val paint = fonts.paintFor(fontId)
+        val fm = paint.fontMetrics
+        // Paints are sized in CSS px, so these come back in CSS px already.
+        out[0] = paint.measureText(text)
+        out[1] = fm.ascent
+        out[2] = fm.descent
+        out[3] = fm.descent - fm.ascent + fm.leading
+    }
+
+    @Suppress("unused")
+    private fun nativeBreakText(fontId: Int, text: String, maxWidthCss: Float,
+                                out: FloatArray): Int {
+        val paint = fonts.paintFor(fontId)
+        val measured = FloatArray(1)
+        val chars = paint.breakText(text, true, maxWidthCss, measured)
+        out[0] = measured[0]
+        // breakText counts UTF-16 chars; native indexes UTF-8 bytes.
+        return if (chars >= text.length) text.toByteArray(Charsets.UTF_8).size
+               else text.substring(0, chars).toByteArray(Charsets.UTF_8).size
+    }
+
+    @Suppress("unused")
+    private fun nativeModuleCall(callId: Long, moduleName: String, method: String,
+                                 argsJson: String) {
+        val module = modules[moduleName]
+        if (module == null) {
+            settleCall(callId, null, "no such native module: $moduleName")
+            return
+        }
+        val args = runCatching { JSONArray(argsJson) }.getOrDefault(JSONArray())
+        val responder = object : Responder {
+            private var settled = false
+            override fun resolve(value: Any?) {
+                if (settled) return
+                settled = true
+                settleCall(callId, JSONObject.wrap(value)?.toString() ?: "null", null)
+            }
+            override fun reject(message: String) {
+                if (settled) return
+                settled = true
+                settleCall(callId, null, message)
+            }
+        }
+        // Modules run off the UI thread so a slow one cannot drop a frame.
+        ioExecutor.execute {
+            try {
+                module.call(method, args, responder)
+            } catch (e: Throwable) {
+                responder.reject(e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    private fun settleCall(callId: Long, result: String?, error: String?) {
+        mainHandler.post {
+            if (handle == 0L) return@post
+            nSettleCall(handle, callId, result, error)
+            scheduleFrame()
+        }
+    }
+
+    @Suppress("unused")
+    private fun nativeViewCreate(type: String, propsJson: String): Int {
+        val factory = nativeViewFactories[type] ?: return 0
+        val view = factory(context)
+        val id = nextNativeViewId++
+        view.layoutParams = NativeViewLayoutParams()
+        nativeViews[id] = view
+        addView(view)
+        return id
+    }
+
+    @Suppress("unused")
+    private fun nativeViewUpdate(id: Int, propsJson: String) {
+        // Props are the host's business; a subclass overrides this by
+        // registering a factory that returns a View which reads them.
+    }
+
+    @Suppress("unused")
+    private fun nativeViewDestroy(id: Int) {
+        nativeViews.remove(id)?.let { removeView(it) }
+    }
+
+    @Suppress("unused")
+    private fun nativeCacheGet(key: String): ByteArray? {
+        val f = File(cacheDir(), key.hashCode().toString())
+        return if (f.exists()) runCatching { f.readBytes() }.getOrNull() else null
+    }
+
+    @Suppress("unused")
+    private fun nativeCachePut(key: String, data: ByteArray) {
+        runCatching { File(cacheDir(), key.hashCode().toString()).writeBytes(data) }
+    }
+
+    private fun cacheDir(): File =
+        File(context.cacheDir, "jsrv").apply { mkdirs() }
+
+    // ------------------------------------------------------------ Setup
+
+    private fun installRuntimeLayer() {
+        val source = context.assets.open(RUNTIME_ASSET).bufferedReader().use { it.readText() }
+        val error = nEvalRuntime(handle, source, RUNTIME_ASSET)
+        if (error != null) onScriptError("runtime layer failed to load: $error", null)
+    }
+
+    private fun createHttpClient(): OkHttpClient = OkHttpClient.Builder().build()
+
+    // ----------------------------------------------------------- Native
+
+    private external fun nCreate(density: Float, fontScale: Float, dark: Boolean,
+                                 rtl: Boolean, route: String): Long
+    private external fun nDestroy(handle: Long)
+    private external fun nLoadUrl(handle: Long, url: String): Int
+    private external fun nLoadHtml(handle: Long, html: String, base: String): Int
+    private external fun nOpen(handle: Long, route: String): Int
+    private external fun nResize(handle: Long, w: Float, h: Float)
+    private external fun nSetDarkMode(handle: Long, dark: Boolean)
+    private external fun nSetActive(handle: Long, active: Boolean)
+    private external fun nMeasure(handle: Long, maxW: Float, maxH: Float, out: FloatArray)
+    private external fun nProduceFrame(handle: Long, outMeta: LongArray): Array<Any?>?
+    private external fun nNeedsFrame(handle: Long): Boolean
+    private external fun nPump(handle: Long): Long
+    private external fun nPointer(handle: Long, pointerId: Int, action: Int,
+                                  x: Float, y: Float, timeMs: Long): Boolean
+    private external fun nKey(handle: Long, keyCode: Int, meta: Int,
+                              down: Boolean, chars: String): Boolean
+    private external fun nBack(handle: Long): Boolean
+    private external fun nDeliverHttp(handle: Long, reqId: Long, status: Int,
+                                      body: ByteArray?, error: String?)
+    private external fun nSettleCall(handle: Long, callId: Long,
+                                     result: String?, error: String?)
+    private external fun nEmit(handle: Long, name: String, payload: String)
+    private external fun nEvalRuntime(handle: Long, source: String, name: String): String?
+    private external fun nSaveState(handle: Long): ByteArray?
+    private external fun nRestoreState(handle: Long, data: ByteArray)
+
+    companion object {
+        private const val TAG = "JsRenderView"
+        private const val RUNTIME_ASSET = "jsrv-runtime.js"
+        private const val KEY_SUPER = "jsrv:super"
+        private const val KEY_JS = "jsrv:state"
+        private const val KEY_OPEN = "jsrv:open"
+
+        init {
+            System.loadLibrary("jsrv")
+        }
+
+        @JvmStatic
+        external fun nVersion(): String
+
+        /** SDK version reported by the native library. */
+        @JvmStatic
+        val version: String get() = nVersion()
+    }
+}

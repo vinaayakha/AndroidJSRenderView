@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <declare-styleable name="JsRenderView">
+        <!-- Entry point, e.g. https://myDomain.tld/index.html -->
+        <attr name="src" format="string" />
+        <!-- Initial route handed to the SPA's router. -->
+        <attr name="open" format="string" />
+    </declare-styleable>
+</resources>

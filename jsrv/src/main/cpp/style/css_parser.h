@@ -9,6 +9,10 @@
 #include "style/props.h"
 #include "style/style.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* ------------------------------------------------------------------ */
 /* Values                                                              */
 /* ------------------------------------------------------------------ */
@@ -109,4 +113,8 @@ void css_stylesheet_update_media(css_stylesheet*, float viewport_w,
                                  float viewport_h, int dark,
                                  uint8_t* out_active, uint32_t out_cap);
 
+
+#ifdef __cplusplus
+}  /* extern "C" */
+#endif
 #endif

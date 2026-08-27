@@ -17,6 +17,10 @@
 #include "style/props.h"
 #include "style/style.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef enum node_kind {
     NODE_ELEMENT = 0,
     NODE_TEXT,
@@ -74,6 +78,7 @@ typedef struct node {
     float        x, y, w, h;
     float        abs_x, abs_y;  /* filled during paint walk             */
     void*        yg;            /* YGNodeRef                            */
+    void*        paragraph;     /* text_paragraph*, view-arena owned    */
 
     /* scrolling -------------------------------------------------------- */
     float        scroll_x, scroll_y;
@@ -99,14 +104,20 @@ enum {
     NODE_DIRTY_CHILDREN  = 1u << 3,
 };
 
-typedef struct node_tree {
+typedef struct node_tree node_tree;
+
+struct node_tree {
     node*       nodes;
     uint32_t    cap;
     uint32_t    count;
     uint32_t    free_head;      /* index of first free slot, 0 = none   */
     atom_table* atoms;
     jsrv_node   root;
-} node_tree;
+    /* Called just before a node's storage is released, so the layout engine
+     * can drop its Yoga node without node.c having to know about Yoga. */
+    void      (*on_destroy)(struct node_tree*, jsrv_node, void* user);
+    void*       on_destroy_user;
+};
 
 int   node_tree_init(node_tree*, atom_table*);
 void  node_tree_free(node_tree*);
@@ -132,4 +143,8 @@ void node_mark_dirty(node_tree*, jsrv_node, uint32_t bits);
 
 element_role node_role_for_tag(atom_table*, jsrv_atom tag);
 
+
+#ifdef __cplusplus
+}  /* extern "C" */
+#endif
 #endif

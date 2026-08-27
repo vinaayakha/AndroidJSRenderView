@@ -4,6 +4,10 @@
 #include "core/node.h"
 #include "style/css_parser.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct style_sheet_entry {
     css_stylesheet* sheet;
     uint8_t*        media_active;   /* one byte per @media block  */
@@ -43,4 +47,8 @@ void style_engine_media_changed(style_engine*, const style_env*);
 void style_resolve_subtree(style_engine*, node_tree*, jsrv_node n,
                            const style_env*);
 
+
+#ifdef __cplusplus
+}  /* extern "C" */
+#endif
 #endif

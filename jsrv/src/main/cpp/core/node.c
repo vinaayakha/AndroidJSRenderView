@@ -105,6 +105,10 @@ void node_destroy(node_tree* t, jsrv_node h) {
 
     if (n->parent) node_remove_child(t, n->parent, h);
 
+    if (t->on_destroy) t->on_destroy(t, h, t->on_destroy_user);
+
+    n = node_get(t, h);
+    if (!n) return;
     node_release_storage(n);
     uint32_t idx  = handle_index(h);
     n->in_use     = 0;

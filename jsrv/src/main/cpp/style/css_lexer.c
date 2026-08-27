@@ -97,11 +97,19 @@ void css_lexer_next(css_lexer* lx, css_token* t) {
         return;
     }
 
-    /* A '-' or '+' followed by a digit starts a number, otherwise it is
-     * the beginning of an identifier such as `--custom-prop`. */
-    if (is_digit(c) || c == '.' ||
+    /*
+     * A number needs a digit somewhere up front. Getting this wrong is
+     * expensive in a way that is hard to see: a bare '.' opening the branch
+     * makes `.card` lex as the dimension `0card`, and every class selector
+     * in the sheet silently stops matching.
+     */
+    int starts_number =
+        is_digit(c) ||
+        (c == '.' && lx->cur + 1 < lx->end && is_digit(lx->cur[1])) ||
         ((c == '-' || c == '+') && lx->cur + 1 < lx->end &&
-         (is_digit(lx->cur[1]) || lx->cur[1] == '.'))) {
+         (is_digit(lx->cur[1]) ||
+          (lx->cur[1] == '.' && lx->cur + 2 < lx->end && is_digit(lx->cur[2]))));
+    if (starts_number) {
         char buf[64];
         const char* s = lx->cur;
         if (*lx->cur == '-' || *lx->cur == '+') lx->cur++;

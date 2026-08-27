@@ -6,6 +6,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct arena_block arena_block;
 
 typedef struct arena {
@@ -25,4 +29,8 @@ void  arena_free(arena* a);
 #define ARENA_NEW(a, T)      ((T*)arena_calloc((a), sizeof(T), _Alignof(T)))
 #define ARENA_ARRAY(a, T, n) ((T*)arena_calloc((a), sizeof(T) * (n), _Alignof(T)))
 
+
+#ifdef __cplusplus
+}  /* extern "C" */
+#endif
 #endif

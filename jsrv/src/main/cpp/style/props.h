@@ -12,6 +12,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define JSRV_PROP_LIST(X)                                                      \
   /* layout ------------------------------------------------------- */        \
   X(DISPLAY,            "display",            "display",            0, 0)      \
@@ -173,4 +177,8 @@ int  css_decl_block_set(css_decl_block*, const css_decl*);
 void css_decl_block_remove(css_decl_block*, css_prop);
 const css_decl* css_decl_block_find(const css_decl_block*, css_prop);
 
+
+#ifdef __cplusplus
+}  /* extern "C" */
+#endif
 #endif
