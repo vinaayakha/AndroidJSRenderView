@@ -50,6 +50,7 @@ typedef struct text_paragraph {
     uint32_t    line_count;
     float       width, height;
     float       laid_out_for_width;   /* cache key */
+    float       aligned_for_width;    /* 0 until paint has aligned it */
 } text_paragraph;
 
 typedef struct text_env {
@@ -72,6 +73,12 @@ int  text_collect_runs(node_tree*, jsrv_node element, arena* a,
 /** Greedy line breaking at `max_width`. Fills lines/pieces and w/h. */
 void text_layout_paragraph(text_paragraph*, float max_width, uint8_t white_space,
                            uint8_t text_align, arena* a, const text_env*);
+
+/**
+ * Shift lines for `text-align`. Called from paint, once the box's real
+ * content width is known — see the note in text_layout_paragraph.
+ */
+void text_align_lines(text_paragraph*, float content_width, uint8_t text_align);
 
 
 #ifdef __cplusplus

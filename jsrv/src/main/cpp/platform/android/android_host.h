@@ -22,6 +22,8 @@ typedef struct android_host {
     jmethodID m_measure_text;
     jmethodID m_break_text;
     jmethodID m_module_call;
+    jmethodID m_image_request;
+    jmethodID m_image_release;
     jmethodID m_native_view_create;
     jmethodID m_native_view_update;
     jmethodID m_native_view_destroy;

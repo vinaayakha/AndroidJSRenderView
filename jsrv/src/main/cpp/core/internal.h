@@ -43,6 +43,7 @@ struct jsrv_runtime {
 
     uint64_t            next_call_id;
     uint64_t            next_req_id;
+    uint32_t            next_image_id;
 
     /* In-flight loader fetches. Separate from JS fetch() so a bundle
      * cannot observe or interfere with its own delivery. */
@@ -134,6 +135,9 @@ void loader_reset(jsrv_runtime*);
 
 /* Hit testing lives in hittest.c; both input and the JS
  * `document.elementFromPoint` path use it. */
+/** Kick off loads for any <img> that has a src and no request yet. */
+void jsrv_view_request_images(jsrv_view*);
+
 jsrv_node hit_test(node_tree*, jsrv_node root, float x, float y,
                    float* out_local_x, float* out_local_y);
 /** Nearest ancestor (inclusive) that can scroll in the given direction. */

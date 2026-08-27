@@ -15,9 +15,29 @@ static int is_inline_content(node_tree* t, jsrv_node h) {
     return n->computed.display == DISPLAY_INLINE;
 }
 
+/* An <input>/<button> renders its value or placeholder, which lives in an
+ * attribute rather than in a child text node. */
+static const char* control_text(node_tree* t, jsrv_node h, size_t* out_len,
+                                int* out_is_placeholder) {
+    *out_is_placeholder = 0;
+    const char* v = node_get_attr(t, h, atom_intern_z(t->atoms, "value"), out_len);
+    if (v && *out_len) return v;
+    v = node_get_attr(t, h, atom_intern_z(t->atoms, "placeholder"), out_len);
+    if (v && *out_len) { *out_is_placeholder = 1; return v; }
+    return NULL;
+}
+
 int text_is_text_block(node_tree* t, jsrv_node h) {
     node* n = node_get(t, h);
     if (!n || n->kind != NODE_ELEMENT) return 0;
+    if (n->computed.display == DISPLAY_NONE) return 0;
+
+    if (n->role == ROLE_INPUT) {
+        size_t len = 0;
+        int placeholder = 0;
+        return control_text(t, h, &len, &placeholder) != NULL;
+    }
+
     if (!n->first_child) return 0;
     if (n->computed.display == DISPLAY_NONE) return 0;
     for (jsrv_node c = n->first_child; c; ) {
@@ -138,6 +158,39 @@ int text_collect_runs(node_tree* t, jsrv_node h, arena* a, const text_env* env,
     if (!n) return 0;
 
     run_collector rc = {NULL, 0, 0, a};
+
+    if (n->role == ROLE_INPUT) {
+        size_t len = 0;
+        int placeholder = 0;
+        const char* text = control_text(t, h, &len, &placeholder);
+        if (!text) return 0;
+
+        text_run* r = collector_push(&rc);
+        if (!r) return 0;
+        memset(r, 0, sizeof(*r));
+
+        jsrv_text_metrics m;
+        uint32_t font_id = resolve_font(env, &n->computed, t->atoms, &m);
+        n = node_get(t, h);
+        if (!n) return 0;
+
+        r->text    = text;
+        r->len     = (uint32_t)len;
+        r->font_id = font_id;
+        /* Placeholders render dimmed, the way a UA stylesheet would. */
+        r->color   = placeholder ? ((n->computed.color & 0x00FFFFFFu) | 0x80000000u)
+                                 : n->computed.color;
+        r->owner   = h;
+        r->ascent  = m.ascent;
+        r->descent = m.descent;
+        r->line_height = n->computed.line_height.unit == CSS_UNIT_UNDEFINED
+                             ? n->computed.line_height.value * n->computed.font_size.value
+                             : n->computed.font_size.value * 1.2f;
+
+        out->runs      = rc.runs;
+        out->run_count = rc.count;
+        return 1;
+    }
     for (jsrv_node c = n->first_child; c; ) {
         node* cn = node_get(t, c);
         if (!cn) break;
@@ -368,18 +421,31 @@ void text_layout_paragraph(text_paragraph* para, float max_width,
     para->height      = y;
     para->laid_out_for_width = max_width;
 
-    /* Alignment shifts whole lines; it cannot change wrapping, so it is a
-     * cheap second pass rather than part of the loop above. */
-    if (text_align != TEXT_ALIGN_START && max_width > 0.f) {
-        for (uint32_t li = 0; li < lc.count; li++) {
-            text_line* ln = &lc.lines[li];
-            float slack = max_width - ln->width;
-            if (slack <= 0.f) continue;
-            float shift = text_align == TEXT_ALIGN_CENTER ? slack * 0.5f
-                        : text_align == TEXT_ALIGN_END    ? slack : 0.f;
-            if (shift == 0.f) continue;
-            for (uint32_t pi = 0; pi < ln->piece_count; pi++)
-                pc.pieces[ln->first_piece + pi].x += shift;
-        }
+    /*
+     * Alignment is deliberately NOT applied here.
+     *
+     * This runs from Yoga's measure callback, where `max_width` is whatever
+     * constraint Yoga happened to probe with — often the container's full
+     * width, not the box the text ends up in. Centering against the probe
+     * and then painting into a narrower box throws the text outside it.
+     * Paint aligns instead, against the real content width.
+     */
+    (void)text_align;
+}
+
+void text_align_lines(text_paragraph* para, float content_width,
+                      uint8_t text_align) {
+    if (text_align == TEXT_ALIGN_START || content_width <= 0.f) return;
+    for (uint32_t li = 0; li < para->line_count; li++) {
+        text_line* ln = &para->lines[li];
+        float slack = content_width - ln->width;
+        if (slack <= 0.f) continue;
+        float shift = text_align == TEXT_ALIGN_CENTER ? slack * 0.5f
+                    : text_align == TEXT_ALIGN_END    ? slack : 0.f;
+        if (shift == 0.f) continue;
+        for (uint32_t pi = 0; pi < ln->piece_count; pi++)
+            para->pieces[ln->first_piece + pi].x += shift;
     }
+    /* Aligning twice would compound the shift, so record that it is done. */
+    para->aligned_for_width = content_width;
 }

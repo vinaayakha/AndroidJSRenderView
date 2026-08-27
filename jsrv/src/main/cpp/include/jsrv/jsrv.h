@@ -205,6 +205,14 @@ typedef struct jsrv_host {
     void (*module_call)(void* user, uint64_t call_id,
                         jsrv_str module, jsrv_str method, jsrv_str args_json);
 
+    /**
+     * Load an image. The host decodes it and answers with
+     * jsrv_runtime_deliver_image(); decoding, downsampling and eviction are
+     * all its call, because it is the side that knows the memory budget.
+     */
+    void (*image_request)(void* user, uint32_t image_id, jsrv_str url);
+    void (*image_release)(void* user, uint32_t image_id);
+
     /** Create/destroy a real android.view.View for <native-view type=...>. */
     uint32_t (*native_view_create)(void* user, jsrv_str type, jsrv_str props_json);
     void     (*native_view_update)(void* user, uint32_t view_id, jsrv_str props_json);
@@ -322,6 +330,10 @@ JSRV_API void jsrv_runtime_deliver_http(jsrv_runtime*, uint64_t req_id,
                                         int32_t http_status, const char* headers,
                                         const uint8_t* body, size_t body_len,
                                         const char* error_or_null);
+
+/** Deliver a decoded image's intrinsic size, or ok=0 if it failed to load. */
+JSRV_API void jsrv_runtime_deliver_image(jsrv_runtime*, uint32_t image_id,
+                                         float width, float height, int ok);
 
 /** Settle a native module call started via host->module_call. */
 JSRV_API void jsrv_runtime_settle_call(jsrv_runtime*, uint64_t call_id,

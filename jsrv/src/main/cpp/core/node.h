@@ -88,6 +88,11 @@ typedef struct node {
     uint32_t     native_view_id;
     uint32_t     font_id;       /* resolved for this node's text style  */
 
+    /* <img>: 0 until requested, then the host's handle. */
+    uint32_t     image_id;
+    float        image_w, image_h;
+    uint8_t      image_state;   /* image_load_state */
+
     /* :hover / :active / :focus etc, see PSEUDO_* in css_parser.h -------- */
     uint16_t     pseudo_state;
 
@@ -95,6 +100,13 @@ typedef struct node {
     uint32_t     listener_mask;
     uint32_t     subtree_listener_mask;
 } node;
+
+typedef enum image_load_state {
+    IMAGE_NONE = 0,
+    IMAGE_PENDING,
+    IMAGE_READY,
+    IMAGE_FAILED,
+} image_load_state;
 
 /* dirty bits */
 enum {

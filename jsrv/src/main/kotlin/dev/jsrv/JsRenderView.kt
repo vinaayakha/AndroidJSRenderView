@@ -1,7 +1,10 @@
 package dev.jsrv
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.os.Build
 import android.os.Bundle
@@ -13,6 +16,7 @@ import android.util.Log
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import okhttp3.Call
@@ -63,6 +67,9 @@ open class JsRenderView @JvmOverloads constructor(
     private val measureOut = FloatArray(2)
 
     private val modules = HashMap<String, NativeModule>()
+    private val modulePolicies = HashMap<String, ModulePolicy>()
+    private val images = HashMap<Int, Bitmap>()
+    private var loadedOrigin: String? = null
     private val nativeViewFactories = HashMap<String, (Context) -> View>()
     private val nativeViews = HashMap<Int, View>()
     private var nextNativeViewId = 1
@@ -120,6 +127,7 @@ open class JsRenderView @JvmOverloads constructor(
     fun load(url: String) {
         pendingSrc = null
         if (handle == 0L) return
+        loadedOrigin = originOf(url)
         val status = nLoadUrl(handle, url)
         if (status != 0) onScriptError("load failed with status $status", null)
     }
@@ -128,12 +136,45 @@ open class JsRenderView @JvmOverloads constructor(
     fun loadHtml(html: String, baseUrl: String = "about:blank") {
         pendingSrc = null
         if (handle == 0L) return
+        loadedOrigin = originOf(baseUrl)
         nLoadHtml(handle, html, baseUrl)
     }
 
-    /** Expose a host capability to JS as `Native.<module.name>`. */
-    fun registerModule(module: NativeModule) {
+    /** scheme://host[:port] of the document currently loaded, if any. */
+    val documentOrigin: String? get() = loadedOrigin
+
+    private fun originOf(url: String): String? {
+        val schemeEnd = url.indexOf("://")
+        if (schemeEnd < 0) return null
+        val rest = url.substring(schemeEnd + 3)
+        val slash = rest.indexOf('/')
+        val authority = if (slash < 0) rest else rest.substring(0, slash)
+        return url.substring(0, schemeEnd) + "://" + authority
+    }
+
+    /**
+     * How the SDK asks for a runtime permission a module needs but does not
+     * have. Without one, calls into such a module are rejected rather than
+     * failing somewhere deeper and less legible.
+     */
+    var permissionRequester: PermissionRequester? = null
+
+    /**
+     * Expose a host capability to JS as `Native.<module.name>`.
+     *
+     * [policy] scopes it to specific document origins, which matters because
+     * the JS came off a server: registering a camera module unconditionally
+     * hands it to whatever that server serves next.
+     */
+    @JvmOverloads
+    fun registerModule(module: NativeModule, policy: ModulePolicy = ModulePolicy()) {
         modules[module.name] = module
+        modulePolicies[module.name] = policy
+    }
+
+    fun unregisterModule(name: String) {
+        modules.remove(name)
+        modulePolicies.remove(name)
     }
 
     /** Let JS place a real Android View with `<native-view type="...">`. */
@@ -254,6 +295,7 @@ open class JsRenderView @JvmOverloads constructor(
             cmdWords,
             buffers.getOrNull(1) as? ByteBuffer,
             fonts,
+            images,
         )
         canvas.restoreToCount(save)
 
@@ -332,6 +374,7 @@ open class JsRenderView @JvmOverloads constructor(
         if (handle == 0L) return
         inFlight.values.forEach { it.cancel() }
         inFlight.clear()
+        images.clear()
         val h = handle
         handle = 0L
         nDestroy(h)
@@ -481,6 +524,40 @@ open class JsRenderView @JvmOverloads constructor(
             settleCall(callId, null, "no such native module: $moduleName")
             return
         }
+
+        val policy = modulePolicies[moduleName] ?: ModulePolicy.OPEN
+        if (!policy.permits(loadedOrigin)) {
+            settleCall(callId, null,
+                "origin ${loadedOrigin ?: "(none)"} is not allowed to call $moduleName")
+            return
+        }
+
+        val needed = module.permissionsFor(method).filter { permission ->
+            ContextCompat.checkSelfPermission(context, permission) !=
+                PackageManager.PERMISSION_GRANTED
+        }
+        if (needed.isNotEmpty()) {
+            val requester = permissionRequester
+            if (requester == null) {
+                settleCall(callId, null,
+                    "$moduleName.$method needs ${needed.joinToString()} but no " +
+                    "PermissionRequester is set on the view")
+                return
+            }
+            // Ask, then run the call only if the user actually said yes.
+            requester.request(needed) { granted ->
+                if (granted) dispatchModuleCall(callId, module, method, argsJson)
+                else settleCall(callId, null,
+                    "permission denied: ${needed.joinToString()}")
+            }
+            return
+        }
+
+        dispatchModuleCall(callId, module, method, argsJson)
+    }
+
+    private fun dispatchModuleCall(callId: Long, module: NativeModule,
+                                   method: String, argsJson: String) {
         val args = runCatching { JSONArray(argsJson) }.getOrDefault(JSONArray())
         val responder = object : Responder {
             private var settled = false
@@ -511,6 +588,54 @@ open class JsRenderView @JvmOverloads constructor(
             nSettleCall(handle, callId, result, error)
             scheduleFrame()
         }
+    }
+
+    @Suppress("unused")
+    private fun nativeImageRequest(imageId: Int, url: String) {
+        // Decoding happens off the UI thread; only the size hand-back and the
+        // relayout it triggers come back to it.
+        ioExecutor.execute {
+            val bytes = runCatching {
+                if (url.startsWith("data:")) decodeDataUrl(url)
+                else http.newCall(Request.Builder().url(url).build())
+                    .execute().use { it.body?.bytes() }
+            }.getOrNull()
+
+            val bitmap = bytes?.let {
+                runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull()
+            }
+
+            mainHandler.post {
+                if (handle == 0L) return@post
+                if (bitmap != null) {
+                    images[imageId] = bitmap
+                    nDeliverImage(handle, imageId, bitmap.width.toFloat(),
+                                  bitmap.height.toFloat(), true)
+                } else {
+                    nDeliverImage(handle, imageId, 0f, 0f, false)
+                }
+                invalidate()
+                scheduleFrame()
+            }
+        }
+    }
+
+    private fun decodeDataUrl(url: String): ByteArray? {
+        val comma = url.indexOf(',')
+        if (comma < 0) return null
+        val meta = url.substring(5, comma)
+        val payload = url.substring(comma + 1)
+        return if (meta.endsWith(";base64")) {
+            runCatching { android.util.Base64.decode(payload, android.util.Base64.DEFAULT) }
+                .getOrNull()
+        } else {
+            payload.toByteArray()
+        }
+    }
+
+    @Suppress("unused")
+    private fun nativeImageRelease(imageId: Int) {
+        images.remove(imageId)
     }
 
     @Suppress("unused")
@@ -583,6 +708,8 @@ open class JsRenderView @JvmOverloads constructor(
                                       body: ByteArray?, error: String?)
     private external fun nSettleCall(handle: Long, callId: Long,
                                      result: String?, error: String?)
+    private external fun nDeliverImage(handle: Long, imageId: Int, width: Float,
+                                       height: Float, ok: Boolean)
     private external fun nEmit(handle: Long, name: String, payload: String)
     private external fun nEvalRuntime(handle: Long, source: String, name: String): String?
     private external fun nSaveState(handle: Long): ByteArray?

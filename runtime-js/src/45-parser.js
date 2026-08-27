@@ -21,6 +21,14 @@ var VOID_TAGS = {
 /* Tags whose content is text, not markup. */
 var RAW_TAGS = { script: 1, style: 1, textarea: 1, title: 1 };
 
+/* Used only to decide whether inter-tag whitespace is meaningful. */
+var INLINE_TAGS = {
+    a: 1, abbr: 1, b: 1, bdi: 1, bdo: 1, br: 1, cite: 1, code: 1, data: 1,
+    dfn: 1, em: 1, i: 1, kbd: 1, label: 1, mark: 1, q: 1, s: 1, samp: 1,
+    small: 1, span: 1, strong: 1, sub: 1, sup: 1, time: 1, u: 1, var: 1,
+    img: 1, input: 1, button: 1, select: 1, textarea: 1,
+};
+
 var ENTITIES = {
     amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
     copy: '©', reg: '®', hellip: '…', mdash: '—',
@@ -68,10 +76,23 @@ function parseFragment(html, container) {
     function appendText(text) {
         if (!text) return;
         var decoded = decodeEntities(text);
-        /* Whitespace-only runs between block tags are formatting, not
-         * content; keeping them would add stray empty lines to layout. */
-        if (!/\S/.test(decoded)) return;
-        top().appendChild(document.createTextNode(decoded));
+        if (!/\S/.test(decoded)) {
+            /*
+             * Whitespace between two inline elements is a real space — drop
+             * it and adjacent links run together into one word. Whitespace
+             * around block boxes is just source formatting.
+             */
+            var parent = top();
+            var last = parent.lastChild;
+            if (!last) return;
+            var lastInline = last.nodeType === NODE_TEXT ||
+                (last.nodeType === NODE_ELEMENT && INLINE_TAGS[last.localName]);
+            if (!lastInline) return;
+            top().appendChild(document.createTextNode(' '));
+            return;
+        }
+        /* Collapse runs the way `white-space: normal` does. */
+        top().appendChild(document.createTextNode(decoded.replace(/\s+/g, ' ')));
     }
 
     while (i < len) {

@@ -29,13 +29,16 @@ class MainActivity : AppCompatActivity() {
         setContentView(view)
         lifecycle.addObserver(view)
 
-        // Local asset by default; pass -e url to point at a real deployment.
-        val url = intent.getStringExtra("url")
-        if (url != null) {
-            view.load(url)
-        } else {
+        // A live site by default, so the demo exercises the whole path:
+        // HTTP -> HTML -> DOM -> CSS cascade -> layout -> Canvas.
+        // `-e url <other>` points it elsewhere; `-e local true` uses the
+        // bundled page instead.
+        val url = intent.getStringExtra("url") ?: DEFAULT_URL
+        if (intent.getStringExtra("local") != null) {
             val html = assets.open("demo-app.html").bufferedReader().use { it.readText() }
             view.loadHtml(html, "https://demo.local/index.html")
+        } else {
+            view.load(url)
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -48,6 +51,10 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         })
+    }
+
+    private companion object {
+        const val DEFAULT_URL = "https://www.google.com"
     }
 
     /** Example of the only route JS has to Android APIs: a typed module. */

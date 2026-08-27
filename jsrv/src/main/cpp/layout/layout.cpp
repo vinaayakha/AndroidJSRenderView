@@ -101,6 +101,23 @@ YGSize measure_text_node(YGNodeConstRef yg, float width, YGMeasureMode width_mod
     node* n = node_get(tree, handle);
     if (!n) return out;
 
+    if (n->role == ROLE_IMAGE) {
+        /* Intrinsic size, scaled to whatever constraint arrived so a wide
+         * image in a narrow column shrinks instead of overflowing. */
+        float iw = n->image_state == IMAGE_READY ? n->image_w : 0.f;
+        float ih = n->image_state == IMAGE_READY ? n->image_h : 0.f;
+        if (iw <= 0.f || ih <= 0.f) return out;
+
+        if (width_mode != YGMeasureModeUndefined && !std::isnan(width) &&
+            width > 0.f && iw > width) {
+            ih *= width / iw;
+            iw = width;
+        }
+        out.width = iw;
+        out.height = ih;
+        return out;
+    }
+
     text_env tenv{};
     tenv.host           = env->host;
     tenv.host_user      = env->host->user;
@@ -278,6 +295,43 @@ void apply_style(YGNodeRef yg, node* n, const layout_env& env) {
 
 YGNodeRef build(node_tree* tree, jsrv_node handle, const layout_env& env);
 
+/*
+ * Approximate an inline formatting context.
+ *
+ * Yoga has no notion of inline flow, so a row of <input>s or <a>s under a
+ * block parent stacks vertically — which is what made Google's buttons and
+ * header pile up. When every element child is inline-level, lay the parent
+ * out as a wrapping row instead of a column. That is not a real IFC (no
+ * baseline alignment across differing font sizes, no per-line boxes), but
+ * it puts inline siblings beside each other and wraps them, which is what
+ * the markup meant.
+ *
+ * Mixed inline and block children still fall back to a column: guessing
+ * wrong there breaks page structure, and stacking is the safer error.
+ */
+bool children_are_inline_level(node_tree* tree, node* n) {
+    bool saw_inline_block = false;
+    bool saw_any = false;
+    for (jsrv_node c = n->first_child; c;) {
+        node* cn = node_get(tree, c);
+        if (!cn) break;
+        if (cn->kind == NODE_ELEMENT) {
+            uint8_t d = cn->computed.display;
+            if (d == DISPLAY_NONE) { c = cn->next_sibling; continue; }
+            if (d != DISPLAY_INLINE && d != DISPLAY_INLINE_BLOCK) return false;
+            if (d == DISPLAY_INLINE_BLOCK) saw_inline_block = true;
+            saw_any = true;
+        } else if (cn->kind == NODE_TEXT) {
+            /* Text among inline-blocks is handled by the paragraph path. */
+            return false;
+        }
+        c = cn->next_sibling;
+    }
+    /* Pure display:inline children with no text are already a paragraph;
+     * this rule only earns its keep once a replaced element is involved. */
+    return saw_any && saw_inline_block;
+}
+
 void sync_children(node_tree* tree, node* n, YGNodeRef yg, const layout_env& env) {
     /* Rebuild the child list from scratch. React reorders children often
      * enough that diffing here would cost more than it saves, and Yoga keeps
@@ -310,7 +364,11 @@ YGNodeRef build(node_tree* tree, jsrv_node handle, const layout_env& env) {
 
     apply_style(yg, n, env);
 
-    if (text_is_text_block(tree, handle)) {
+    if (n->role == ROLE_IMAGE) {
+        YGNodeRemoveAllChildren(yg);
+        if (!YGNodeHasMeasureFunc(yg)) YGNodeSetMeasureFunc(yg, measure_text_node);
+        YGNodeMarkDirty(yg);
+    } else if (text_is_text_block(tree, handle)) {
         /* Leaf as far as Yoga is concerned: the paragraph measures itself. */
         YGNodeRemoveAllChildren(yg);
         if (!YGNodeHasMeasureFunc(yg)) YGNodeSetMeasureFunc(yg, measure_text_node);
@@ -318,6 +376,20 @@ YGNodeRef build(node_tree* tree, jsrv_node handle, const layout_env& env) {
     } else {
         if (YGNodeHasMeasureFunc(yg)) YGNodeSetMeasureFunc(yg, nullptr);
         n->paragraph = nullptr;
+
+        if (n->computed.display != DISPLAY_FLEX &&
+            children_are_inline_level(tree, n)) {
+            YGNodeStyleSetFlexDirection(yg, YGFlexDirectionRow);
+            YGNodeStyleSetFlexWrap(yg, YGWrapWrap);
+            /* Inline-level boxes size to content and sit on a shared line,
+             * rather than stretching to the container's cross size. */
+            YGNodeStyleSetAlignItems(yg, YGAlignFlexStart);
+            if (n->computed.text_align == TEXT_ALIGN_CENTER)
+                YGNodeStyleSetJustifyContent(yg, YGJustifyCenter);
+            else if (n->computed.text_align == TEXT_ALIGN_END)
+                YGNodeStyleSetJustifyContent(yg, YGJustifyFlexEnd);
+        }
+
         sync_children(tree, n, yg, env);
     }
     return yg;

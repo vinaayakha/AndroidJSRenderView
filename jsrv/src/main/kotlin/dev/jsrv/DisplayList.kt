@@ -1,10 +1,12 @@
 package dev.jsrv
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import java.nio.ByteBuffer
@@ -25,6 +27,7 @@ internal class DisplayListRenderer {
     private val rect = RectF()
     private val path = Path()
     private val radii = FloatArray(8)
+    private val srcRect = Rect()
     private val matrixValues = FloatArray(9)
     private val matrix = Matrix()
 
@@ -53,6 +56,7 @@ internal class DisplayListRenderer {
         cmdWords: Int,
         dataBuffer: ByteBuffer?,
         fonts: FontRegistry,
+        images: Map<Int, Bitmap>,
     ) {
         placedViews.clear()
         if (cmdBuffer == null || cmdWords == 0) return
@@ -204,6 +208,21 @@ internal class DisplayListRenderer {
                         canvas.translate(dx, dy)
                         drawRoundRect(canvas)
                         canvas.restore()
+                    }
+                }
+
+                OP_DRAW_IMAGE -> {
+                    val bitmap = images[cmds.get(a)]
+                    if (bitmap != null && !bitmap.isRecycled) {
+                        srcRect.set(f(cmds, a + 1).toInt(), f(cmds, a + 2).toInt(),
+                                    f(cmds, a + 3).toInt(), f(cmds, a + 4).toInt())
+                        rect.set(f(cmds, a + 5), f(cmds, a + 6),
+                                 f(cmds, a + 7), f(cmds, a + 8))
+                        paint.reset()
+                        paint.isAntiAlias = true
+                        paint.isFilterBitmap = true
+                        paint.alpha = cmds.get(a + 9).coerceIn(0, 255)
+                        canvas.drawBitmap(bitmap, srcRect, rect, paint)
                     }
                 }
 

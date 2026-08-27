@@ -52,13 +52,36 @@ enum {
     PSEUDO_ROOT       = 1u << 7,
 };
 
+typedef enum css_attr_op {
+    ATTR_EXISTS = 0,   /* [disabled]        */
+    ATTR_EQUALS,       /* [type="submit"]   */
+    ATTR_WORD,         /* [rel~="noopener"] */
+    ATTR_PREFIX,       /* [href^="https"]   */
+    ATTR_SUFFIX,       /* [src$=".png"]     */
+    ATTR_SUBSTRING,    /* [class*="btn"]    */
+    ATTR_DASH,         /* [lang|="en"]      */
+} css_attr_op;
+
+typedef struct css_attr_cond {
+    jsrv_atom name;
+    jsrv_atom value;   /* JSRV_ATOM_NONE for ATTR_EXISTS */
+    uint8_t   op;
+    uint8_t   case_insensitive;
+} css_attr_cond;
+
+/* Two is enough for anything a real sheet writes; a third makes the
+ * compound unmatchable rather than silently ignoring the condition. */
+#define CSS_MAX_ATTR_CONDS 2
+
 typedef struct css_compound {
-    jsrv_atom  tag;            /* JSRV_ATOM_NONE = universal        */
-    jsrv_atom  id;
-    jsrv_atom* classes;
-    uint16_t   class_count;
-    uint16_t   pseudo_mask;
-    uint8_t    combinator;     /* how this links to the one BEFORE  */
+    jsrv_atom     tag;            /* JSRV_ATOM_NONE = universal        */
+    jsrv_atom     id;
+    jsrv_atom*    classes;
+    uint16_t      class_count;
+    uint16_t      pseudo_mask;
+    css_attr_cond attrs[CSS_MAX_ATTR_CONDS];
+    uint8_t       attr_count;
+    uint8_t       combinator;     /* how this links to the one BEFORE  */
 } css_compound;
 
 typedef struct css_selector {

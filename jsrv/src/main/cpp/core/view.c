@@ -5,6 +5,7 @@
 #include "core/internal.h"
 #include "style/color.h"
 #include "style/css_parser.h"
+#include "style/ua_stylesheet.h"
 
 /* ------------------------------------------------------------------ */
 /* Lifecycle                                                           */
@@ -42,6 +43,11 @@ jsrv_view* jsrv_view_create(jsrv_runtime* rt, const jsrv_view_config* cfg) {
     v->tree.on_destroy = on_node_destroy;
 
     style_engine_init(&v->styles, rt->atoms);
+    /* First sheet, so it loses every specificity tie to author CSS. */
+    style_engine_add_sheet(&v->styles,
+                           css_stylesheet_parse(kUaStylesheet,
+                                                sizeof(kUaStylesheet) - 1,
+                                                rt->atoms));
     dl_init(&v->dl);
     arena_init(&v->para_arena, 32768);
 
@@ -235,6 +241,87 @@ jsrv_size jsrv_view_measure(jsrv_view* v, float max_width, float max_height) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Images                                                              */
+/* ------------------------------------------------------------------ */
+
+static void request_images_walk(jsrv_view* v, jsrv_node h) {
+    node* n = node_get(&v->tree, h);
+    if (!n) return;
+
+    if (n->kind == NODE_ELEMENT && n->role == ROLE_IMAGE &&
+        n->image_state == IMAGE_NONE) {
+        jsrv_atom src_atom = atom_intern_z(v->tree.atoms, "src");
+        size_t len = 0;
+        const char* src = node_get_attr(&v->tree, h, src_atom, &len);
+        if (src && len && v->rt->host.image_request) {
+            char* abs = url_resolve(v->base_url, src, len);
+            if (abs) {
+                n = node_get(&v->tree, h);
+                if (n) {
+                    n->image_id    = ++v->rt->next_image_id;
+                    n->image_state = IMAGE_PENDING;
+                    jsrv_str u = {abs, strlen(abs)};
+                    v->rt->host.image_request(v->rt->host.user, n->image_id, u);
+                }
+                free(abs);
+            }
+        } else if (n) {
+            /* No src at all: do not retry this node every frame. */
+            n->image_state = IMAGE_FAILED;
+        }
+    }
+
+    n = node_get(&v->tree, h);
+    if (!n) return;
+    for (jsrv_node c = n->first_child; c;) {
+        node* cn = node_get(&v->tree, c);
+        if (!cn) break;
+        jsrv_node next = cn->next_sibling;
+        request_images_walk(v, c);
+        c = next;
+    }
+}
+
+void jsrv_view_request_images(jsrv_view* v) {
+    if (!v || !v->rt->host.image_request) return;
+    request_images_walk(v, v->root);
+}
+
+static int deliver_image_walk(node_tree* t, jsrv_node h, uint32_t image_id,
+                              float w, float hgt, int ok) {
+    node* n = node_get(t, h);
+    if (!n) return 0;
+    if (n->image_id == image_id && n->image_state == IMAGE_PENDING) {
+        n->image_state = ok ? IMAGE_READY : IMAGE_FAILED;
+        n->image_w = w;
+        n->image_h = hgt;
+        node_mark_dirty(t, h, NODE_DIRTY_LAYOUT | NODE_DIRTY_PAINT);
+        return 1;
+    }
+    for (jsrv_node c = n->first_child; c;) {
+        node* cn = node_get(t, c);
+        if (!cn) break;
+        jsrv_node next = cn->next_sibling;
+        if (deliver_image_walk(t, c, image_id, w, hgt, ok)) return 1;
+        c = next;
+    }
+    return 0;
+}
+
+void jsrv_runtime_deliver_image(jsrv_runtime* rt, uint32_t image_id,
+                                float width, float height, int ok) {
+    if (!rt || rt->destroying) return;
+    for (uint32_t i = 0; i < rt->view_count; i++) {
+        jsrv_view* v = rt->views[i];
+        if (!v) continue;
+        if (deliver_image_walk(&v->tree, v->root, image_id, width, height, ok)) {
+            jsrv_view_mark_dirty(v, 0, 1, 1);
+            return;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Frame production                                                    */
 /* ------------------------------------------------------------------ */
 
@@ -256,6 +343,9 @@ jsrv_status jsrv_view_produce_frame(jsrv_view* v, jsrv_frame* out) {
         style_resolve_subtree(&v->styles, &v->tree, v->root, &senv);
         v->needs_style  = 0;
         v->needs_layout = 1;
+        /* Sources can only be read once styles have run, and a newly styled
+         * subtree may have brought new <img> nodes with it. */
+        jsrv_view_request_images(v);
     }
 
     if (v->needs_layout) {

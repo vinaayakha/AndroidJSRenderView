@@ -171,6 +171,24 @@ static void host_module_call(void* user, uint64_t call_id, jsrv_str module,
     END_ENV(h);
 }
 
+static void host_image_request(void* user, uint32_t image_id, jsrv_str url) {
+    android_host* h = (android_host*)user;
+    WITH_ENV(h, env);
+    jstring ju = new_jstring(env, url);
+    (*env)->CallVoidMethod(env, h->peer, h->m_image_request, (jint)image_id, ju);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, ju);
+    END_ENV(h);
+}
+
+static void host_image_release(void* user, uint32_t image_id) {
+    android_host* h = (android_host*)user;
+    WITH_ENV(h, env);
+    (*env)->CallVoidMethod(env, h->peer, h->m_image_release, (jint)image_id);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    END_ENV(h);
+}
+
 static uint32_t host_native_view_create(void* user, jsrv_str type, jsrv_str props) {
     android_host* h = (android_host*)user;
     WITH_ENV_V(h, env, 0);
@@ -266,6 +284,9 @@ android_host* android_host_create(JNIEnv* env, jobject peer) {
         "(ILjava/lang/String;F[F)I");
     h->m_module_call  = (*env)->GetMethodID(env, cls, "nativeModuleCall",
         "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+    h->m_image_request = (*env)->GetMethodID(env, cls, "nativeImageRequest",
+        "(ILjava/lang/String;)V");
+    h->m_image_release = (*env)->GetMethodID(env, cls, "nativeImageRelease", "(I)V");
     h->m_native_view_create = (*env)->GetMethodID(env, cls, "nativeViewCreate",
         "(Ljava/lang/String;Ljava/lang/String;)I");
     h->m_native_view_update = (*env)->GetMethodID(env, cls, "nativeViewUpdate",
@@ -291,6 +312,8 @@ android_host* android_host_create(JNIEnv* env, jobject peer) {
     h->host.measure_text       = host_measure_text;
     h->host.break_text         = host_break_text;
     h->host.module_call        = host_module_call;
+    h->host.image_request      = host_image_request;
+    h->host.image_release      = host_image_release;
     h->host.native_view_create = host_native_view_create;
     h->host.native_view_update = host_native_view_update;
     h->host.native_view_destroy= host_native_view_destroy;

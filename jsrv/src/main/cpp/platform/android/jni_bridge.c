@@ -307,6 +307,15 @@ JNIEXPORT void JNICALL JNI_FN(nSettleCall)(JNIEnv* env, jobject thiz, jlong hand
     release_str(&e);
 }
 
+JNIEXPORT void JNICALL JNI_FN(nDeliverImage)(JNIEnv* env, jobject thiz,
+                                             jlong handle, jint image_id,
+                                             jfloat width, jfloat height,
+                                             jboolean ok) {
+    jsrv_peer* p = peer_of(handle);
+    if (!p) return;
+    jsrv_runtime_deliver_image(p->runtime, (uint32_t)image_id, width, height, ok != 0);
+}
+
 JNIEXPORT void JNICALL JNI_FN(nEmit)(JNIEnv* env, jobject thiz, jlong handle,
                                      jstring name, jstring payload) {
     jsrv_peer* p = peer_of(handle);

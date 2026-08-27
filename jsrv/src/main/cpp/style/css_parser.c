@@ -1255,12 +1255,72 @@ static int parse_compound(css_lexer* lx, css_compound* out, arena* a,
             continue;
         }
         if (save_tok.type == CSS_TOK_LBRACKET) {
-            /* Attribute selectors are consumed and treated as unmatchable;
-             * pretending they match would apply rules that should not. */
-            css_token inner;
-            do { css_lexer_next(lx, &inner); }
-            while (inner.type != CSS_TOK_RBRACKET && inner.type != CSS_TOK_EOF);
-            out->pseudo_mask |= 0x8000u;
+            css_attr_cond cond;
+            memset(&cond, 0, sizeof(cond));
+
+            css_token name;
+            css_lexer_next_skip_ws(lx, &name);
+            if (name.type != CSS_TOK_IDENT) {
+                /* Not something we can evaluate: refuse to match rather
+                 * than apply a rule that should not apply. */
+                css_token skip;
+                do { css_lexer_next(lx, &skip); }
+                while (skip.type != CSS_TOK_RBRACKET && skip.type != CSS_TOK_EOF);
+                out->pseudo_mask |= 0x8000u;
+                *specificity += 1u << 8;
+                saw_anything = 1;
+                continue;
+            }
+            cond.name = atom_intern(atoms, name.ptr, name.len);
+
+            css_token op;
+            css_lexer_next_skip_ws(lx, &op);
+            if (op.type == CSS_TOK_RBRACKET) {
+                cond.op = ATTR_EXISTS;
+            } else {
+                if (op.type == CSS_TOK_DELIM) {
+                    switch (op.delim) {
+                        case '~': cond.op = ATTR_WORD; break;
+                        case '^': cond.op = ATTR_PREFIX; break;
+                        case '$': cond.op = ATTR_SUFFIX; break;
+                        case '*': cond.op = ATTR_SUBSTRING; break;
+                        case '|': cond.op = ATTR_DASH; break;
+                        case '=': cond.op = ATTR_EQUALS; break;
+                        default:  cond.op = ATTR_EQUALS; break;
+                    }
+                    /* The two-character operators are DELIM followed by '='. */
+                    if (op.delim != '=') {
+                        css_token eq;
+                        css_lexer_next(lx, &eq);
+                        (void)eq;
+                    }
+                } else {
+                    cond.op = ATTR_EQUALS;
+                }
+
+                css_token value;
+                css_lexer_next_skip_ws(lx, &value);
+                if (value.type == CSS_TOK_STRING || value.type == CSS_TOK_IDENT ||
+                    value.type == CSS_TOK_NUMBER || value.type == CSS_TOK_DIMENSION) {
+                    cond.value = atom_intern(atoms, value.ptr, value.len);
+                }
+
+                css_token close;
+                css_lexer_next_skip_ws(lx, &close);
+                if (close.type == CSS_TOK_IDENT &&
+                    (close.len == 1 && (close.ptr[0] == 'i' || close.ptr[0] == 'I'))) {
+                    cond.case_insensitive = 1;
+                    css_lexer_next_skip_ws(lx, &close);
+                }
+                while (close.type != CSS_TOK_RBRACKET && close.type != CSS_TOK_EOF)
+                    css_lexer_next(lx, &close);
+            }
+
+            if (out->attr_count < CSS_MAX_ATTR_CONDS)
+                out->attrs[out->attr_count++] = cond;
+            else
+                out->pseudo_mask |= 0x8000u;
+
             *specificity += 1u << 8;
             saw_anything = 1;
             continue;

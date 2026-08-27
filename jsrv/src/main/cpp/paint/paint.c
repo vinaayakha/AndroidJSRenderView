@@ -144,7 +144,7 @@ static void paint_border(paint_ctx* c, const node* n, const float radii[4]) {
 }
 
 static void paint_paragraph(paint_ctx* c, const node* n) {
-    const text_paragraph* p = (const text_paragraph*)n->paragraph;
+    text_paragraph* p = (text_paragraph*)n->paragraph;
     if (!p || !p->line_count) return;
 
     const computed_style* s = &n->computed;
@@ -157,6 +157,16 @@ static void paint_paragraph(paint_ctx* c, const node* n) {
     };
     float pad_l = css_len_resolve(s->padding[EDGE_LEFT], &ctx, 0.f) + s->border_width[EDGE_LEFT];
     float pad_t = css_len_resolve(s->padding[EDGE_TOP], &ctx, 0.f) + s->border_width[EDGE_TOP];
+    float pad_r = css_len_resolve(s->padding[EDGE_RIGHT], &ctx, 0.f) + s->border_width[EDGE_RIGHT];
+
+    /* Align against the box we actually got, not the constraint layout
+     * probed with. Guarded so a repainted frame does not shift twice. */
+    float content_w = n->w - pad_l - pad_r;
+    if (s->text_align != TEXT_ALIGN_START && content_w > 0.f &&
+        p->aligned_for_width != content_w) {
+        p->aligned_for_width = 0.f;
+        text_align_lines(p, content_w, s->text_align);
+    }
 
     for (uint32_t li = 0; li < p->line_count; li++) {
         const text_line* line = &p->lines[li];
@@ -236,7 +246,15 @@ static void paint_node(paint_ctx* c, jsrv_node handle, float origin_x, float ori
         else                   dl_clip_rect(c->dl, box);
     }
 
-    if (n->role == ROLE_NATIVE_VIEW && n->native_view_id) {
+    if (n->role == ROLE_IMAGE) {
+        if (n->image_state == IMAGE_READY && n->image_id &&
+            n->w > 0.f && n->h > 0.f) {
+            jsrv_rect src = rect_of(0.f, 0.f, n->image_w, n->image_h);
+            jsrv_rect dst = rect_of(0.f, 0.f, n->w, n->h);
+            uint32_t alpha = (uint32_t)(s->opacity * 255.f + 0.5f);
+            dl_draw_image(c->dl, n->image_id, src, dst, alpha);
+        }
+    } else if (n->role == ROLE_NATIVE_VIEW && n->native_view_id) {
         dl_place_native_view(c->dl, n->native_view_id, rect_of(0.f, 0.f, n->w, n->h));
     } else if (n->paragraph) {
         if (!s->visibility_hidden) paint_paragraph(c, n);

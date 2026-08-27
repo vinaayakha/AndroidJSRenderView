@@ -71,6 +71,66 @@ void style_engine_media_changed(style_engine* e, const style_env* env) {
 /* Selector matching                                                   */
 /* ------------------------------------------------------------------ */
 
+static int str_eq_ci(const char* a, size_t alen, const char* b, size_t blen,
+                     int ci) {
+    if (alen != blen) return 0;
+    if (!ci) return memcmp(a, b, alen) == 0;
+    for (size_t i = 0; i < alen; i++) {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+        if (x != y) return 0;
+    }
+    return 1;
+}
+
+static int attr_matches(node_tree* t, jsrv_node h, const css_attr_cond* cond) {
+    size_t vlen = 0;
+    const char* value = node_get_attr(t, h, cond->name, &vlen);
+    if (!value) return 0;
+    if (cond->op == ATTR_EXISTS) return 1;
+    if (cond->value == JSRV_ATOM_NONE) return 0;
+
+    size_t wlen = 0;
+    const char* want = atom_str(t->atoms, cond->value, &wlen);
+    if (!wlen) return cond->op == ATTR_EQUALS && vlen == 0;
+    int ci = cond->case_insensitive;
+
+    switch (cond->op) {
+        case ATTR_EQUALS:
+            return str_eq_ci(value, vlen, want, wlen, ci);
+        case ATTR_PREFIX:
+            return vlen >= wlen && str_eq_ci(value, wlen, want, wlen, ci);
+        case ATTR_SUFFIX:
+            return vlen >= wlen &&
+                   str_eq_ci(value + vlen - wlen, wlen, want, wlen, ci);
+        case ATTR_SUBSTRING:
+            if (wlen > vlen) return 0;
+            for (size_t i = 0; i + wlen <= vlen; i++)
+                if (str_eq_ci(value + i, wlen, want, wlen, ci)) return 1;
+            return 0;
+        case ATTR_WORD: {
+            size_t i = 0;
+            while (i < vlen) {
+                while (i < vlen && (value[i] == ' ' || value[i] == '\t' ||
+                                    value[i] == '\n' || value[i] == '\r')) i++;
+                size_t start = i;
+                while (i < vlen && !(value[i] == ' ' || value[i] == '\t' ||
+                                     value[i] == '\n' || value[i] == '\r')) i++;
+                if (i > start && str_eq_ci(value + start, i - start, want, wlen, ci))
+                    return 1;
+            }
+            return 0;
+        }
+        case ATTR_DASH:
+            if (str_eq_ci(value, vlen, want, wlen, ci)) return 1;
+            return vlen > wlen && value[wlen] == '-' &&
+                   str_eq_ci(value, wlen, want, wlen, ci);
+        default:
+            return 0;
+    }
+}
+
 static int compound_matches(node_tree* t, jsrv_node h, const css_compound* c) {
     node* n = node_get(t, h);
     if (!n || n->kind != NODE_ELEMENT) return 0;
@@ -81,6 +141,8 @@ static int compound_matches(node_tree* t, jsrv_node h, const css_compound* c) {
     if (c->id && c->id != n->id_attr) return 0;
     for (uint16_t i = 0; i < c->class_count; i++)
         if (!node_has_class(t, h, c->classes[i])) return 0;
+    for (uint8_t i = 0; i < c->attr_count; i++)
+        if (!attr_matches(t, h, &c->attrs[i])) return 0;
 
     uint16_t dynamic = (uint16_t)(c->pseudo_mask &
         (PSEUDO_HOVER | PSEUDO_ACTIVE | PSEUDO_FOCUS | PSEUDO_DISABLED | PSEUDO_CHECKED));
@@ -217,6 +279,46 @@ static int matched_cmp(const void* a, const void* b) {
     return 0;
 }
 
+/* Parse a bare numeric attribute like width="272" or size="30". */
+static int attr_number(node_tree* t, jsrv_node h, const char* name, float* out) {
+    jsrv_atom a = atom_intern_z(t->atoms, name);
+    size_t len = 0;
+    const char* v = node_get_attr(t, h, a, &len);
+    if (!v || !len) return 0;
+
+    float value = 0.f;
+    size_t i = 0;
+    int digits = 0;
+    while (i < len && v[i] >= '0' && v[i] <= '9') {
+        value = value * 10.f + (float)(v[i] - '0');
+        i++;
+        digits++;
+    }
+    if (!digits) return 0;
+    /* Percentages are a different beast; let CSS handle those. */
+    if (i < len && v[i] == '%') return 0;
+    *out = value;
+    return 1;
+}
+
+/*
+ * Presentation attributes sit below the author stylesheet in the cascade,
+ * so they are applied before author rules and any CSS wins over them.
+ */
+static void apply_presentation_attrs(node_tree* t, jsrv_node h, node* n,
+                                     computed_style* s) {
+    float v;
+    if (n->role == ROLE_IMAGE) {
+        if (attr_number(t, h, "width", &v))  s->width  = CSS_LEN_PX(v);
+        if (attr_number(t, h, "height", &v)) s->height = CSS_LEN_PX(v);
+    } else if (n->role == ROLE_INPUT) {
+        /* `size` is a character count; approximate with an average advance,
+         * which is what it means in practice for a proportional font. */
+        if (attr_number(t, h, "size", &v))
+            s->width = CSS_LEN_PX(v * s->font_size.value * 0.55f);
+    }
+}
+
 static void resolve_one(style_engine* e, node_tree* t, jsrv_node h,
                         const computed_style* parent_style,
                         const style_env* env) {
@@ -226,10 +328,10 @@ static void resolve_one(style_engine* e, node_tree* t, jsrv_node h,
     computed_style* s = &n->computed;
     style_init_defaults(s);
     if (parent_style) style_inherit(s, parent_style);
-    /* An element's own default display comes from its tag, not from CSS. */
-    if (n->role == ROLE_TEXT_CONTAINER) s->display = DISPLAY_INLINE;
 
     if (n->kind != NODE_ELEMENT) return;
+
+    apply_presentation_attrs(t, h, n, s);
 
     /* --- author rules --------------------------------------------- */
     uint32_t total_rules = 0;

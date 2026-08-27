@@ -378,25 +378,33 @@ element_role node_role_for_tag(atom_table* atoms, jsrv_atom tag) {
     const char* s = atom_str(atoms, tag, &len);
     if (!len) return ROLE_GENERIC;
 
+    /*
+     * Only roles that change how a node is laid out or painted. Whether a
+     * tag is inline is a style question and lives in the UA stylesheet, not
+     * here — putting it in both places is how the two drift apart.
+     */
     switch (s[0]) {
-        case 'a': if (len == 1) return ROLE_TEXT_CONTAINER; break;
-        case 'b': if (len == 1 || (len == 2 && s[1] == 'r')) return ROLE_TEXT_CONTAINER; break;
-        case 'e': if (len == 2 && s[1] == 'm') return ROLE_TEXT_CONTAINER; break;
-        case 'h': if (len == 2 && s[1] >= '1' && s[1] <= '6') return ROLE_TEXT_CONTAINER; break;
-        case 'i': if (len == 1) return ROLE_TEXT_CONTAINER;
-                  if (len == 3 && memcmp(s, "img", 3) == 0) return ROLE_IMAGE;
-                  if (len == 5 && memcmp(s, "input", 5) == 0) return ROLE_INPUT;
-                  break;
-        case 'l': if (len == 5 && memcmp(s, "label", 5) == 0) return ROLE_TEXT_CONTAINER; break;
-        case 'p': if (len == 1) return ROLE_TEXT_CONTAINER; break;
-        case 's': if (len == 4 && memcmp(s, "span", 4) == 0) return ROLE_TEXT_CONTAINER;
-                  if (len == 6 && memcmp(s, "strong", 6) == 0) return ROLE_TEXT_CONTAINER;
-                  if (len == 6 && memcmp(s, "select", 6) == 0) return ROLE_INPUT;
-                  break;
-        case 't': if (len == 8 && memcmp(s, "textarea", 8) == 0) return ROLE_INPUT; break;
-        case 'n': if (len == 11 && memcmp(s, "native-view", 11) == 0) return ROLE_NATIVE_VIEW; break;
-        case 'r': if (len == 8 && memcmp(s, "recycler", 8) == 0) return ROLE_RECYCLER; break;
-        default: break;
+        case 'i':
+            if (len == 3 && memcmp(s, "img", 3) == 0)   return ROLE_IMAGE;
+            if (len == 5 && memcmp(s, "input", 5) == 0) return ROLE_INPUT;
+            break;
+        case 's':
+            if (len == 6 && memcmp(s, "select", 6) == 0) return ROLE_INPUT;
+            break;
+        case 't':
+            if (len == 8 && memcmp(s, "textarea", 8) == 0) return ROLE_INPUT;
+            break;
+        case 'b':
+            if (len == 6 && memcmp(s, "button", 6) == 0) return ROLE_INPUT;
+            break;
+        case 'n':
+            if (len == 11 && memcmp(s, "native-view", 11) == 0) return ROLE_NATIVE_VIEW;
+            break;
+        case 'r':
+            if (len == 8 && memcmp(s, "recycler", 8) == 0) return ROLE_RECYCLER;
+            break;
+        default:
+            break;
     }
     return ROLE_GENERIC;
 }

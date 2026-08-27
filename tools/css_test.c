@@ -132,10 +132,45 @@ static void test_values(void) {
     atom_table_free(atoms);
 }
 
+static void test_attr_selectors(void) {
+    atom_table* atoms = atom_table_new();
+    const char* css =
+        "input[type=submit]{background:#efefef}"
+        "a[href^=\"https\"]{color:green}"
+        "[disabled]{opacity:0.5}"
+        "img[src$='.png']{border-width:0}";
+    css_stylesheet* sheet = css_stylesheet_parse(css, strlen(css), atoms);
+    CHECK(sheet && sheet->rule_count == 4, "4 attribute rules, got %u",
+          sheet ? sheet->rule_count : 0);
+    if (!sheet) return;
+
+    const css_compound* c0 = &sheet->rules[0].selectors[0].compounds[0];
+    CHECK(c0->attr_count == 1 && c0->attrs[0].op == ATTR_EQUALS,
+          "[type=submit] should be one EQUALS condition, got count=%u op=%u",
+          c0->attr_count, c0->attrs[0].op);
+    CHECK(!(c0->pseudo_mask & 0x8000u), "[type=submit] must stay matchable");
+
+    const css_compound* c1 = &sheet->rules[1].selectors[0].compounds[0];
+    CHECK(c1->attrs[0].op == ATTR_PREFIX, "^= should be ATTR_PREFIX, got %u",
+          c1->attrs[0].op);
+
+    const css_compound* c2 = &sheet->rules[2].selectors[0].compounds[0];
+    CHECK(c2->attrs[0].op == ATTR_EXISTS, "[disabled] should be ATTR_EXISTS, got %u",
+          c2->attrs[0].op);
+
+    const css_compound* c3 = &sheet->rules[3].selectors[0].compounds[0];
+    CHECK(c3->attrs[0].op == ATTR_SUFFIX, "$= should be ATTR_SUFFIX, got %u",
+          c3->attrs[0].op);
+
+    css_stylesheet_free(sheet);
+    atom_table_free(atoms);
+}
+
 int main(void) {
     printf("lexer:\n");      test_lexer_dot();
     printf("stylesheet:\n"); test_stylesheet();
     printf("values:\n");     test_values();
+    printf("attr selectors:\n"); test_attr_selectors();
     printf(fails ? "\n%d FAILURES\n" : "\nall passed\n", fails);
     return fails ? 1 : 0;
 }
